@@ -15,12 +15,22 @@
   --muted: #a7a7a7;
   --quiet: #858585;
   --accent: #f5a980;
+  --scroll-track: #1e1e1e;
+  --scroll-thumb: #646464;
+  --scroll-hover: #929292;
+  --scroll-active: #bba99f;
   --mono: "Cascadia Mono", Consolas, monospace;
   color: var(--text);
   background: var(--base);
   font-size: 13px;
 }
 * { box-sizing: border-box }
+*::-webkit-scrollbar { width: 10px; height: 10px }
+*::-webkit-scrollbar-track, *::-webkit-scrollbar-corner { background: var(--scroll-track) }
+*::-webkit-scrollbar-thumb { border: 1px solid var(--scroll-track); border-radius: 2px; background: var(--scroll-thumb) }
+*::-webkit-scrollbar-thumb:hover { background: var(--scroll-hover) }
+*::-webkit-scrollbar-thumb:active { background: var(--scroll-active) }
+*::-webkit-scrollbar-button { display: none }
 html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden }
 button, input, textarea, select { color: inherit; font: inherit }
 button { cursor: pointer; border: 0; background: none }
@@ -87,7 +97,7 @@ h1, h2, p { margin: 0 }
 .tab-row { display: flex; flex: 0 0 34px; align-items: center; gap: 4px; min-width: 0; padding: 0 7px 0 0; background: #121212; border-bottom: 1px solid var(--line) }
 .tab-row > .connection-launcher { align-self: stretch; display: grid; place-items: center; width: 39px; height: auto; padding: 0; border-radius: 0; border-right: 1px solid var(--line); color: var(--accent) }
 .tab-row > .icon-button:not(.connection-launcher) { width: 27px; height: 27px }
-.tabs { display: flex; height: 100%; min-width: 0; flex: 1; overflow-x: auto; scrollbar-width: thin }
+.tabs { display: flex; height: 100%; min-width: 0; flex: 1; overflow-x: auto }
 .tab-placeholder { display: flex; align-items: center; gap: 8px; padding: 0 12px; color: #c5c5c5 }
 .session-tab { position: relative; display: flex; align-items: center; min-width: 116px; max-width: 215px; border-right: 1px solid var(--line); }
 .session-tab.current { background: var(--surface) }
@@ -107,11 +117,11 @@ h1, h2, p { margin: 0 }
 .dock-handle span { width: 32px; height: 2px; border-radius: 5px; background: #626262 }
 .dock-handle:hover span, .dock-handle:focus-visible span { background: var(--accent) }
 .host-monitor, .monitor-idle { flex: 1; min-height: 0; padding: 4px 9px 10px }
-.host-monitor { overflow: auto; scrollbar-gutter: stable }
-.host-monitor::-webkit-scrollbar { width: 9px }
-.host-monitor::-webkit-scrollbar-track { background: #171513; border-left: 1px solid var(--line) }
-.host-monitor::-webkit-scrollbar-thumb { background: #68574c; border: 2px solid #171513; border-radius: 5px }
-.host-monitor::-webkit-scrollbar-thumb:hover { background: #9a7a66 }
+.host-monitor { display: flex; flex-direction: column; overflow: hidden }
+.host-monitor > :not(.monitor-mounts) { flex-shrink: 0 }
+.host-monitor > .monitor-mounts { flex: 1 1 auto; min-height: 0; overflow: auto; scrollbar-gutter: stable }
+.monitor-mounts::-webkit-scrollbar { width: 9px }
+.monitor-mounts thead { position: sticky; top: 0; z-index: 1 }
 .monitor-endpoint { display: flex; gap: 6px; align-items: center; min-height: 32px }
 .monitor-endpoint .monitor-copy { padding: 2px 4px; font-size: 11px }
 .host-address { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
@@ -201,7 +211,7 @@ h1, h2, p { margin: 0 }
 .process-grid tbody tr:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px }
 .process-args { margin-left: 6px; color: var(--muted) }
 .process-details { display: flex; flex-direction: column; min-height: 96px; flex: 0 0 34%; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; background: var(--sidebar) }
-.process-detail-tabs { display: flex; flex-shrink: 0; overflow-x: auto; scrollbar-width: thin; background: var(--chrome); border-bottom: 1px solid var(--line) }
+.process-detail-tabs { display: flex; flex-shrink: 0; overflow-x: auto; background: var(--chrome); border-bottom: 1px solid var(--line) }
 .process-detail-tab { display: flex; flex-shrink: 0; border-right: 1px solid var(--line) }
 .process-detail-tab [role=tab] { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 4px 8px; border-radius: 0 }
 .process-detail-tab:has([aria-selected=true]) { box-shadow: inset 0 -2px var(--accent); background: var(--surface) }
@@ -256,6 +266,19 @@ h1, h2, p { margin: 0 }
 .manager-empty { margin: 8px 16px; color: var(--muted) }
 .manager-footer { justify-content: space-between; padding-top: 10px }
 .modal .manager-footer label { display: flex; gap: 6px; align-items: center }
+.modal .manager-trash-toggle, .modal .remember-host { display: flex; gap: 6px; align-items: center; white-space: nowrap }
+.manager-trash { padding: 4px 10px 7px; border-top: 1px solid var(--line) }
+.manager-trash h3 { margin: 5px 0; font-size: 12px; color: var(--muted) }
+.manager-trash > div { display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--line) }
+.manager-trash small { color: var(--muted); margin-left: 4px }
+.manager-context { position: fixed; z-index: 10; width: 204px; max-height: min(450px, 75vh, calc(100vh - 16px)); overflow: auto;
+  padding: 4px; color: var(--text); background: #221f1d; border: 1px solid #423731; border-radius: 7px; box-shadow: 0 8px 24px #0009 }
+.manager-context button, .manager-context summary { display: block; width: 100%; text-align: left; padding: 5px 9px; color: inherit; cursor: pointer }
+.manager-context button:not(:disabled):hover, .manager-context summary:hover { color: var(--accent); background: #342820 }
+.manager-context details { border-top: 1px solid var(--line) }
+.manager-context details[open] > button { padding-inline-start: 19px }
+.manager-context summary::after { content: '›'; float: right; color: var(--muted) }
+.manager-context details[open] summary::after { content: '⌄' }
 .welcome {
   align-self: center; justify-self: center; display: flex; flex-direction: column; align-items: center;
   text-align: center; gap: 10px; width: min(100%, 480px); padding: 0 18px 28px;
@@ -292,6 +315,8 @@ h1, h2, p { margin: 0 }
 .terminal-pane { position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; padding: 9px 0 5px 8px; background: #0a0a0a }
 .terminal-pane[hidden] { display: none }
 .terminal-mount { flex: 1; min-height: 0; width: 100%; overflow: hidden }
+.terminal-mount .xterm .xterm-scrollable-element > .scrollbar { border-radius: 2px }
+.terminal-mount .xterm .xterm-scrollable-element > .scrollbar > .slider { border: 1px solid transparent; border-radius: 2px; background-clip: padding-box }
 .terminal-search { position: absolute; top: 9px; right: 16px; z-index: 4; background: #202020; color: #bbb; border: 1px solid #484848; border-radius: 7px; display: flex; align-items: center; padding: 3px 6px; gap: 6px }
 .terminal-search input { width: 160px; border: 0; background: transparent; padding: 5px }
 .terminal-search span { font-size: 11px }
@@ -310,7 +335,7 @@ h1, h2, p { margin: 0 }
 .composer-panel header { display: flex; align-items: center; justify-content: space-between; padding-inline-start: 5px; margin-bottom: 4px }
 .composer-panel header button { width: 24px; height: 24px }
 .composer-panel input.composer-filter { padding: 5px 7px; margin-bottom: 5px; background: #101010 }
-.composer-picks { max-height: min(230px, 32vh); overflow: auto; scrollbar-width: thin }
+.composer-picks { max-height: min(230px, 32vh); overflow: auto }
 .composer-picks > button { display: block; width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 6px; text-align: left }
 .composer-picks > button:hover, .composer-picks > button:focus-visible { background: #332820 }
 .composer-picks > p { padding: 5px; color: var(--muted) }
@@ -392,6 +417,53 @@ h1, h2, p { margin: 0 }
   max-height: calc(100dvh - 44px); overflow: auto;
 }
 .modal.wide { width: min(840px, calc(100vw - 48px)) }
+.modal.wide.desktop-file-dialog, .modal.wide.remote-file-dialog { width: min(1010px, calc(100vw - 42px)) }
+.desktop-file-toolbar { display: flex; gap: 6px; align-items: center; margin-bottom: 9px }
+.desktop-file-toolbar input { padding: 6px 8px }
+.desktop-file-toolbar .desktop-file-filter { width: 130px; flex-shrink: 0 }
+.desktop-file-split { display: grid; grid-template-columns: 155px minmax(0, 1fr); height: min(52vh, 510px); min-height: 200px;
+  overflow: hidden; border: 1px solid var(--line); border-radius: 7px; background: var(--sidebar) }
+.desktop-file-split nav { overflow: auto; padding: 4px; border-right: 1px solid var(--line); background: #191817 }
+.desktop-file-split nav button { display: flex; width: 100%; align-items: center; gap: 7px; text-align: left; padding: 7px }
+.desktop-file-split nav button:hover, .desktop-file-split nav button.selected { background: #332820 }
+.desktop-file-list { overflow: auto }
+.desktop-file-row { display: grid; grid-template-columns: minmax(120px, 2fr) 79px 68px minmax(120px, 1fr); align-items: center;
+  width: 100%; gap: 7px; min-width: 450px; text-align: left; padding: 6px 8px; border-radius: 0 }
+.desktop-file-head { position: sticky; top: 0; z-index: 1; background: #242221; color: var(--muted) }
+button.desktop-file-row:nth-child(odd) { background: #171717 }
+button.desktop-file-row:hover, button.desktop-file-row.selected { background: #392d27 }
+.desktop-file-name { display: flex; gap: 6px; align-items: center; min-width: 0 }
+.desktop-file-name svg { color: var(--accent) }
+.desktop-file-name span, .desktop-file-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.remote-file-dialog > .files-pane { height: min(62vh, 620px); padding: 0 }
+.transfer-launcher { position: relative; z-index: 13; flex-shrink: 0 }
+.transfer-launcher > button { width: 27px; height: 27px }
+.transfer-tools { position: absolute; inset: calc(100% + 4px) 0 auto auto; width: min(400px, calc(100vw - 40px));
+  padding: 9px; border: 1px solid #47372f; border-radius: 8px; color: var(--text); background: var(--chrome); box-shadow: 0 12px 26px #0008 }
+.toolbox-line, .toolbox-actions, .toolbox-download { display: flex; align-items: center; gap: 5px; margin-bottom: 7px }
+.toolbox-line input { padding: 5px 8px }
+.toolbox-actions { flex-wrap: wrap }
+.toolbox-actions button, .toolbox-line button { min-height: 27px; padding: 4px 7px; white-space: nowrap }
+.toolbox-download { border-top: 1px solid var(--line); padding-top: 6px }
+.toolbox-download > span, .toolbox-transfer > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.toolbox-transfers { max-height: 250px; overflow: auto; border: 1px solid var(--line); border-radius: 5px; background: #121212 }
+.toolbox-transfer { display: flex; min-height: 29px; align-items: center; gap: 6px; padding: 3px 6px; border-bottom: 1px solid var(--line) }
+.toolbox-transfer small { color: var(--muted); white-space: nowrap }
+.toolbox-transfer button { height: 24px; width: 24px }
+.modal.trust-dialog { width: min(620px, calc(100vw - 40px)) }
+.trust-intro { display: flex; gap: 10px; margin-bottom: 8px }
+.trust-intro > svg { flex-shrink: 0; color: #f5bb83 }
+.trust-intro p { color: var(--muted) }
+.trust-key { margin-top: 9px; padding: 9px; border-radius: 6px; border: 1px solid var(--line); background: #141414 }
+.trust-key code { display: block; overflow-wrap: anywhere; margin-top: 5px; color: #f3c6ae; user-select: text }
+.system-file-icon { width: 16px; height: 16px; object-fit: contain; flex-shrink: 0; pointer-events: none }
+.modal.permission-dialog { width: min(380px, calc(100vw - 40px)) }
+.permission-name { display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere }
+.permission-name code { margin-left: auto; color: var(--accent) }
+.permission-group { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 8px 0;
+  padding: 7px 8px; border-radius: 6px; border: 1px solid #44403e; background: #1d1c1b }
+.permission-group legend { color: var(--muted); padding: 0 4px }
+.modal .permission-group label { display: flex; align-items: center; gap: 4px; white-space: nowrap }
 .modal::backdrop { background: #000a }
 .modal-title { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; gap: 12px }
 .modal-title h2 { font-size: 17px }

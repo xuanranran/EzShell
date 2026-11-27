@@ -47,6 +47,7 @@ export function terminalMenu(window: BrowserWindow, selected: boolean, connected
       { label: '粘贴', enabled: connected, click: () => resolve('paste') },
       { label: '粘贴选中文本', enabled: selected && connected, click: () => resolve('pasteSelection') },
       { type: 'separator' }, { label: '查找', click: () => resolve('find') },
+      { label: '清空缓存', click: () => resolve('clear') },
       { label: '重新连接', enabled: !connected, click: () => resolve('reconnect') },
     ]).popup({ window, callback: () => setTimeout(() => resolve(null), 0) })
   })

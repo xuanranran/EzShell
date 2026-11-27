@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { utils } from 'ssh2'
 import type { TermiusConnection, WireObject } from '../src/main/termius-api'
+import { resumeTermius, termiusResumeSchema } from '../src/main/termius-api'
 import { legacyTermius } from '../src/main/termius-crypto'
 import { readPersonalKeyRecord } from '../src/main/termius-key-record'
 import { TermiusVault } from '../src/main/termius-vault'
@@ -24,6 +25,29 @@ test('legacy Termius encryption authenticates its ciphertext', () => {
   const corrupt = Buffer.from(ciphertext, 'base64')
   corrupt[34] ^= 1
   assert.throws(() => crypto.decrypt(corrupt.toString('base64')), /校验失败/)
+})
+
+test('resumes Termius from token and Vault key material without a login password', async t => {
+  const codec = legacyTermius('fixture-session-password', randomBytes(8), randomBytes(8))
+  const packed = JSON.stringify({ version: 1, schema: 'v3', email: 'fixture@example.test', accountId: 'local-fixture',
+    websocket: false, token: 'synthetic-device-token', legacy: codec.material })
+  assert.ok(!packed.includes('fixture-session-password'))
+  const session = resumeTermius(termiusResumeSchema.parse(JSON.parse(packed)))
+  assert.equal(session.decrypt(codec.encrypt('existing-record')), 'existing-record')
+  const vault = new TermiusVault(async () => randomUUID(), () => {}, async () => { throw new Error('Unexpected login') })
+  t.after(() => vault.dispose())
+  let forgotten = 0
+  const fake: TermiusConnection = { ...session, pull: async () => ({
+    host_set: [{ id: 1, address: codec.encrypt('localhost'), ssh_config: 2 }],
+    sshconfig_set: [{ id: 2, port: 2222 }],
+  }) }
+  await vault.restore(async () => fake, async () => { forgotten++ })
+  assert.equal(vault.view().email, 'fixture@example.test')
+  assert.equal(vault.view().hosts[0].host, 'localhost')
+  assert.ok(!JSON.stringify(vault.view()).includes('synthetic-device-token'))
+  await vault.logout()
+  assert.equal(forgotten, 1)
+  assert.equal(vault.view().email, undefined)
 })
 
 test('isolates a personal Termius Vault, encrypts writes and detects concurrent deletes', async t => {

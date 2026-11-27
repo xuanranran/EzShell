@@ -7,7 +7,8 @@ import '@xterm/xterm/css/xterm.css'
 import type { LocalShell, Secret } from '../shared/api'
 import type { MouseAction } from './terminal-input'
 
-export type Tab = { id: string; title: string; hostId?: string; termiusHostId?: string; address?: string; viaRelay?: boolean; detail: string; localShell?: LocalShell; secret?: Secret; status: 'opening' | 'ready' | 'closed' | 'error' }
+const scrollbarTheme = { scrollbarSliderBackground: '#646464', scrollbarSliderHoverBackground: '#929292', scrollbarSliderActiveBackground: '#bba99f' }
+export type Tab = { id: string; title: string; hostId?: string; termiusHostId?: string; termiusAccount?: string; address?: string; viaRelay?: boolean; detail: string; localShell?: LocalShell; secret?: Secret; rememberSecret?: boolean; status: 'opening' | 'ready' | 'closed' | 'error' }
 export type TermControl = { write(data: Uint8Array | string): void; focus(): void; copy(): Promise<void>; paste(): Promise<void>; scrollToBottom(): void }
 
 export const TerminalPane = forwardRef<TermControl, {
@@ -36,7 +37,7 @@ export const TerminalPane = forwardRef<TermControl, {
     const termInstance = new Terminal({
       cursorBlink: true, allowProposedApi: true, scrollback: 10000, fontSize: size, lineHeight: 1.15,
       fontFamily: '"Cascadia Mono", Consolas, "Workbench Symbols", "Segoe UI Emoji", "Microsoft YaHei UI", monospace',
-      theme, convertEol: false, minimumContrastRatio: 4, rightClickSelectsWord: false,
+      theme: { ...theme, ...scrollbarTheme }, convertEol: false, minimumContrastRatio: 4, rightClickSelectsWord: false,
     })
     const sizer = new FitAddon()
     const searcher = new SearchAddon()
@@ -64,7 +65,8 @@ export const TerminalPane = forwardRef<TermControl, {
       return true
     })
     const request = window.workbench.createSession({
-      id: tab.id, hostId: tab.hostId, termiusHostId: tab.termiusHostId, localShell: tab.localShell, secret: tab.secret, cols: termInstance.cols, rows: termInstance.rows,
+      id: tab.id, hostId: tab.hostId, termiusHostId: tab.termiusHostId, localShell: tab.localShell, secret: tab.secret,
+      rememberSecret: tab.rememberSecret, cols: termInstance.cols, rows: termInstance.rows,
     })
     let disposed = false
     request.catch(error => { if (!disposed) onError(cleanError(error)) })
@@ -80,7 +82,7 @@ export const TerminalPane = forwardRef<TermControl, {
       finder.current = null
     }
   }, [])
-  useEffect(() => { if (term.current) term.current.options.theme = theme }, [theme])
+  useEffect(() => { if (term.current) term.current.options.theme = { ...theme, ...scrollbarTheme } }, [theme])
   useEffect(() => {
     if (term.current) term.current.options.fontSize = size
     if (active) fit.current?.fit()
@@ -100,6 +102,13 @@ export const TerminalPane = forwardRef<TermControl, {
       else if (picked === 'paste') await paste()
       else if (picked === 'pasteSelection' && selected && tab.status === 'ready') term.current?.paste(selected)
       else if (picked === 'find') onFind()
+      else if (picked === 'clear') {
+        finder.current?.clearDecorations()
+        term.current?.clearSelection()
+        term.current?.clear()
+        term.current?.focus()
+        setFound(true)
+      }
       else if (picked === 'reconnect') onReconnect()
     } catch (error) { onError(cleanError(error)) }
   }

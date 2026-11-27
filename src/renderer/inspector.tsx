@@ -15,7 +15,7 @@ export function Inspector({ tab, cwd, commands, history, onProblem, onRun, onFil
   onCommand(command?: QuickCommand): void
 }) {
   const [panel, setPanel] = useState<Panel>('files')
-  const ssh = tab?.hostId && tab.status === 'ready' ? tab.id : undefined
+  const ssh = (tab?.hostId || tab?.termiusHostId) && tab.status === 'ready' ? tab.id : undefined
   const isReady = tab?.status === 'ready'
   return <aside className="inspector" aria-label="会话工具">
     <nav className="inspector-tabs" aria-label="会话工具类型">
@@ -24,7 +24,7 @@ export function Inspector({ tab, cwd, commands, history, onProblem, onRun, onFil
       <button className={panel === 'forward' ? 'selected' : ''} onClick={() => setPanel('forward')}><Cable size={15} /> 转发</button>
     </nav>
     {panel === 'files' && (ssh ? <Files key={ssh} id={ssh} cwd={cwd} onProblem={onProblem} onEdit={onEdit} />
-      : <PanelEmpty icon={<Folder size={25} />} title="远程文件" detail="连接 SSH 后浏览文件、传输和编辑。" />)}
+      : <PanelEmpty icon={<Folder size={25} />} title="远程文件" detail={tab?.status === 'opening' ? '正在建立 SSH 连接…' : '连接 SSH 后浏览文件、传输和编辑。'} />)}
     {panel === 'commands' && <div className="pane-content command-pane">
       <div className="pane-heading"><h2>快捷命令</h2><button className="icon-button" title="添加快捷命令" onClick={() => onCommand()}><Plus size={16} /></button></div>
       {!commands.length && <p className="muted">添加常用命令，便于下次执行。</p>}

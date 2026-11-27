@@ -101,7 +101,7 @@ export function HostMonitor({ id, address, selected, onOpen, onProblem, monitor 
         <div className="monitor-graph-head response-head"><span className="mono">{info.responseMs === undefined ? '—' : `${info.responseMs} ms`}</span><span>本机</span></div>
         <Samples label="SSH 请求响应时间" data={latency} format={value => String(Math.round(value))} />
       </section>
-      <section className="monitor-block">
+      <section className="monitor-block monitor-mounts" aria-label="挂载路径" tabIndex={0}>
         {info.mounts.length ? <table className="monitor-table mount-table"><thead><tr><th>路径</th><th>可用 / 总量</th></tr></thead><tbody>
           {info.mounts.map((mount, index) => <tr key={`${mount.path}:${index}`}><td title={mount.path}>{mount.path}</td>
             <td title={`已使用 ${mount.percent}%`} style={{ background: `linear-gradient(to left, #2a3a33 ${mount.percent}%, transparent ${mount.percent}%)` }}>{formatKiB(mount.availableKiB)} / {formatKiB(mount.totalKiB)}</td></tr>)}

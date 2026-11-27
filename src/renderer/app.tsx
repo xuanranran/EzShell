@@ -1,20 +1,22 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { Cable, Check, CircleHelp, Cloud, Download, FolderOpen, HardDrive, Keyboard, KeyRound, Minimize2, Plus, Search, Settings2, TerminalSquare, Trash2, X } from 'lucide-react'
-import { localShellSchema, shellLabels, type DesktopApi, type Host, type HostInput, type ImportedTheme, type ImportSource, type LocalShell, type QuickCommand, type Resources, type Secret, type TermiusHost, type TermiusView, type Workspace } from '../shared/api'
+import { Cable, Check, CircleHelp, Cloud, Download, FolderOpen, HardDrive, Keyboard, KeyRound, LayoutGrid, Minimize2, Plus, Search, Settings2, ShieldAlert, TerminalSquare, Trash2, X } from 'lucide-react'
+import { localShellSchema, shellLabels, type DesktopApi, type Host, type HostInput, type HostTrust, type ImportedTheme, type ImportSource, type LocalShell, type QuickCommand, type Resources, type Secret, type TermiusHost, type TermiusView, type Transfer, type Workspace } from '../shared/api'
 import { TerminalPane, cleanError, type Tab, type TermControl } from './terminal'
 import { importedColors, themes } from './themes'
 import { Inspector, type FileOpen } from './inspector'
 import { DiagnosticView, HostMonitor, SystemView, diagnosticTitles, useHostStats, type DiagnosticPane } from './host-monitor'
 import { ResourcesDialog } from './resources'
 import { TermiusDialog } from './termius'
-import { ConnectionManager, QuickConnect } from './connections'
+import { ConnectionManager, QuickConnect, type QuickConnection } from './connections'
 import { CommandBar, workbenchFocused, type CommandBarControl } from './command-bar'
+import { LocalFiles, TraceDialog, TransferTools } from './desktop-files'
+import { Files } from './file-browser'
 import { loadBindings, mouseActions, readMouseAction, readShortcut, ShortcutDialog, tabShortcutNumber, type MouseAction } from './terminal-input'
 
 declare global { interface Window { workbench: DesktopApi } }
 
 type DialogState =
-  | { kind: 'host'; host?: Host }
+  | { kind: 'host'; host?: Host; group?: string }
   | { kind: 'auth'; host: Host; replace?: Tab; keepOpen?: boolean }
   | { kind: 'command'; command?: QuickCommand }
   | { kind: 'cloud' }
@@ -23,6 +25,9 @@ type DialogState =
   | { kind: 'connections' }
   | { kind: 'shortcuts' }
   | { kind: 'settings' }
+  | { kind: 'localFiles' | 'downloadFolder' }
+  | { kind: 'remoteFiles'; id: string }
+  | { kind: 'trace'; host: string }
   | { kind: 'resources'; mode: 'keys' | 'proxies' }
   | { kind: 'delete'; host: Host }
 
@@ -36,6 +41,8 @@ type DiagnosticPage = { id: string; kind: 'diagnostic'; sessionId: string; pane:
 type Page = QuickPage | DiagnosticPage | Tab
 const isTerminal = (page: Page): page is Tab => !('kind' in page)
 const quickPage = (): QuickPage => ({ id: crypto.randomUUID(), kind: 'quick' })
+const termiusKey = (account: string, id: string) => JSON.stringify(['termius', account.toLowerCase(), id])
+const recentId = (tab: Tab) => tab.hostId ?? (tab.termiusAccount && tab.termiusHostId ? termiusKey(tab.termiusAccount, tab.termiusHostId) : undefined)
 function readRecent(): string[] | undefined {
   try {
     const recent: unknown = JSON.parse(localStorage.getItem('recent-connections') ?? 'null')
@@ -53,6 +60,10 @@ export function App() {
   const [termius, setTermius] = useState<TermiusView>()
   const [sources, setSources] = useState<ImportSource[]>()
   const [dialog, setDialog] = useState<DialogState>()
+  const [trustRequests, setTrustRequests] = useState<HostTrust[]>([])
+  const [toolsOpen, setToolsOpen] = useState(false)
+  const [downloadFolder, setDownloadFolder] = useState('')
+  const [transfers, setTransfers] = useState<Transfer[]>([])
   const [notice, setNotice] = useState<{ type: 'error' | 'success'; text: string }>()
   const [input, setInput] = useState('')
   const [search, setSearch] = useState(false)
@@ -81,6 +92,7 @@ export function App() {
   const diagnostic = !isTerminal(selectedPage) && selectedPage.kind === 'diagnostic' ? selectedPage : undefined
   const owner = diagnostic ? tabs.find(item => item.id === diagnostic.sessionId) : tab
   const sshTab = owner?.address && owner.status === 'ready' ? owner : undefined
+  const fileSession = dialog?.kind === 'remoteFiles' ? tabs.find(tab => tab.id === dialog.id && tab.status === 'ready') : undefined
   const monitor = useHostStats(sshTab?.id)
   const control = (id: string) => terms.current.get(id)
   const message = (error: unknown) => setNotice({ type: 'error', text: cleanError(error) })
@@ -93,33 +105,53 @@ export function App() {
     void api().resources().then(setResources).catch(message)
     void api().localShells().then(setShells).catch(message)
     void api().finalShellThemes().then(setInstalledThemes).catch(message)
+    void api().downloadFolder().then(setDownloadFolder).catch(message)
     void detect()
     let updated = false
     const unsubscribeTermius = api().onTermius(view => { updated = true; setTermius(view) })
+    const unsubscribeTransfer = api().onTransfer(event => setTransfers(previous => {
+      const index = previous.findIndex(item => item.id === event.id)
+      return index < 0 ? [event, ...previous].slice(0, 100) : previous.map(item => item.id === event.id ? event : item)
+    }))
+    const unsubscribeTrust = api().onHostTrust(request => setTrustRequests(previous => [...previous, request]))
+    const unsubscribeTrustClosed = api().onHostTrustClosed(id => setTrustRequests(previous => previous.filter(item => item.id !== id)))
     void api().termiusView().then(view => { if (!updated) setTermius(view) }).catch(message)
     const unsubscribeSession = api().onSession(event => {
       if (event.kind === 'output') {
         control(event.id)?.write(event.data)
       } else if (event.kind === 'status') {
-        setPages(items => items.map(item => isTerminal(item) && item.id === event.id ? { ...item, status: event.status, secret: undefined } : item))
+        setPages(items => items.map(item => isTerminal(item) && item.id === event.id ?
+          { ...item, status: event.status, secret: undefined, rememberSecret: undefined } : item))
         if (event.message) message(event.message)
       }
     })
-    return () => { updated = true; unsubscribeTermius(); unsubscribeSession() }
+    return () => { updated = true; unsubscribeTermius(); unsubscribeSession(); unsubscribeTransfer(); unsubscribeTrust(); unsubscribeTrustClosed() }
   }, [])
   useEffect(() => {
     const open = pages.filter(isTerminal)
-    const newlyConnected = open.filter(item => item.status === 'ready' && item.hostId && !recorded.current.has(item.id))
+    const newlyConnected = open.filter(item => item.status === 'ready' && recentId(item) && !recorded.current.has(item.id))
     recorded.current = new Set(open.filter(item => recorded.current.has(item.id) || newlyConnected.includes(item)).map(item => item.id))
-    if (newlyConnected.length) setRecent(previous => [...new Set([...newlyConnected.map(item => item.hostId!).reverse(), ...(previous ?? [])])].slice(0, 12))
+    if (newlyConnected.length) setRecent(previous => [...new Set([...newlyConnected.map(item => recentId(item)!).reverse(), ...(previous ?? [])])].slice(0, 12))
   }, [pages])
   useEffect(() => { if (recent) localStorage.setItem('recent-connections', JSON.stringify(recent)) }, [recent])
+  useEffect(() => {
+    if (!toolsOpen) return
+    const closeOutside = (event: PointerEvent) => {
+      if (event.target instanceof Element && !event.target.closest('.transfer-launcher')) setToolsOpen(false)
+    }
+    window.addEventListener('pointerdown', closeOutside)
+    return () => window.removeEventListener('pointerdown', closeOutside)
+  }, [toolsOpen])
   useEffect(() => {
     if (!notice) return
     const timer = setTimeout(() => setNotice(undefined), notice.type === 'error' ? 7500 : 4000)
     return () => clearTimeout(timer)
   }, [notice])
-  const quickHosts = recent ? recent.flatMap(id => workspace.hosts.find(item => item.id === id) ?? []) : workspace.hosts.slice(0, 12)
+  const quickIndex = new Map<string, QuickConnection>(workspace.hosts.map(host => [host.id, { host, source: 'local' }]))
+  if (termius?.email) for (const host of termius.hosts) {
+    quickIndex.set(termiusKey(termius.email, host.id), { host, source: 'termius' })
+  }
+  const quickHosts = (recent ?? workspace.hosts.map(host => host.id)).flatMap(id => quickIndex.get(id) ?? []).slice(0, 12)
 
   function selectTab(id: string) {
     setActive(id)
@@ -134,21 +166,25 @@ export function App() {
     setDialog(keepOpen ? { kind: 'connections' } : undefined)
   }
 
-  function create(host?: Host, secret?: Secret, replace?: Tab, keepOpen = false) {
+  function create(host?: Host, secret?: Secret, replace?: Tab, keepOpen = false, rememberSecret = false) {
     const shell = replace?.localShell ?? localShell
     addTab({ id: crypto.randomUUID(), title: host?.name ?? (shell === 'default' ? '本地终端' : shellLabels[shell]), hostId: host?.id,
       detail: host ? `${host.username}@${host.host}` : shellLabels[shell], address: host?.host, viaRelay: !!(host?.jumpId || host?.proxyId),
-      localShell: host ? undefined : shell, secret, status: 'opening' }, replace, keepOpen)
+      localShell: host ? undefined : shell, secret, rememberSecret, status: 'opening' }, replace, keepOpen)
   }
 
   function connectTermius(host: TermiusHost, keepOpen = false) {
-    addTab({ id: crypto.randomUUID(), title: host.name, termiusHostId: host.id, address: host.host,
+    addTab({ id: crypto.randomUUID(), title: host.name, termiusHostId: host.id, termiusAccount: termius?.email, address: host.host,
       detail: `${host.username}@${host.host}`, status: 'opening' }, undefined, keepOpen)
   }
 
   function connect(host: Host, keepOpen = false) {
-    if (host.auth === 'agent') create(host, undefined, undefined, keepOpen)
-    else setDialog({ kind: 'auth', host, keepOpen })
+    if (host.auth === 'key' && !host.keyId && !host.keyPath) { setDialog({ kind: 'host', host }); return }
+    if (host.auth !== 'password') { create(host, undefined, undefined, keepOpen); return }
+    void api().hasHostSecret(host.id).then(saved => {
+      if (saved) create(host, undefined, undefined, keepOpen)
+      else setDialog({ kind: 'auth', host, keepOpen })
+    }).catch(message)
   }
 
   function openDiagnostic(pane: DiagnosticPane, processOrder?: DiagnosticPage['processOrder']) {
@@ -170,7 +206,12 @@ export function App() {
 
   function reconnect(session: Tab) {
     if (session.status !== 'closed' && session.status !== 'error') return
-    if (session.termiusHostId) { addTab({ ...session, id: crypto.randomUUID(), status: 'opening' }, session); return }
+    if (session.termiusHostId) {
+      if (!termius?.email || termius.email.toLowerCase() !== session.termiusAccount?.toLowerCase()) {
+        message('请先登录创建此会话的 Termius 账号。'); return
+      }
+      addTab({ ...session, id: crypto.randomUUID(), status: 'opening' }, session); return
+    }
     if (!session.hostId) { create(undefined, undefined, session); return }
     const host = workspace.hosts.find(item => item.id === session.hostId)
     if (!host) { message('该连接已从连接管理中移除。'); return }
@@ -280,7 +321,8 @@ export function App() {
     if (!result) return
     await refresh()
     setDialog(undefined)
-    setNotice({ type: 'success', text: `已导入 ${result.added} 个连接，跳过 ${result.skipped} 项。` })
+    setNotice({ type: 'success', text: `已导入 ${result.added} 个连接，跳过 ${result.skipped} 项。${result.needsCredential ?
+      ` ${result.needsCredential} 个连接需在首次连接时补充凭据。` : ''}` })
   }
 
   function sendCommand(command: string, returnFocus = true) {
@@ -326,9 +368,23 @@ export function App() {
           {fullscreen && <button className="icon-button" title="退出全屏" onClick={toggleFullScreen}><Minimize2 size={15} /></button>}
           <button className={inspector ? 'icon-button toggled' : 'icon-button'} title="切换工具面板" aria-pressed={inspector}
             onClick={() => setInspector(value => !value)}><HardDrive size={16} /></button>
+          <button className="icon-button" title="本地文件管理器" onClick={() => { setToolsOpen(false); setDialog({ kind: 'localFiles' }) }}><FolderOpen size={16} /></button>
+          <button className="icon-button" title="终端文件管理器" disabled={!sshTab} onClick={() => {
+            if (sshTab) { setToolsOpen(false); setDialog({ kind: 'remoteFiles', id: sshTab.id }) }
+          }}><HardDrive size={15} /></button>
+          <div className="transfer-launcher">
+            <button className={toolsOpen ? 'icon-button toggled' : 'icon-button'} title="诊断与传输" aria-expanded={toolsOpen}
+              onClick={() => setToolsOpen(value => !value)}><LayoutGrid size={16} /></button>
+            {toolsOpen && <TransferTools address={sshTab?.address ?? owner?.address} sessionId={sshTab?.id} folder={downloadFolder}
+              transfers={transfers} onProblem={message} onFolder={() => { setToolsOpen(false); setDialog({ kind: 'downloadFolder' }) }}
+              onTrace={host => { setToolsOpen(false); setDialog({ kind: 'trace', host }) }}
+              onDiagnostic={kind => { setToolsOpen(false); openDiagnostic(kind) }}
+              onProxy={() => { setToolsOpen(false); setDialog({ kind: 'resources', mode: 'proxies' }) }} />}
+          </div>
         </div>
         <div className="terminal-area">
-          {!tab && !diagnostic && <QuickConnect hosts={quickHosts} sources={sources} onOpen={connect} onClear={() => setRecent([])}
+          {!tab && !diagnostic && <QuickConnect hosts={quickHosts} sources={sources}
+            onOpen={entry => entry.source === 'termius' ? connectTermius(entry.host as TermiusHost) : connect(entry.host as Host)} onClear={() => setRecent([])}
             onManage={() => setDialog({ kind: 'connections' })} onLocal={() => create()} onImport={() => setDialog({ kind: 'import' })} />}
           {tabs.map(item => <TerminalPane key={item.id} ref={instance => {
             if (instance) terms.current.set(item.id, instance); else terms.current.delete(item.id)
@@ -382,21 +438,31 @@ export function App() {
     {notice && <button role="status" className={'toast ' + notice.type} onClick={() => setNotice(undefined)}>
       {notice.type === 'success' ? <Check size={17} /> : <CircleHelp size={17} />}<span>{notice.text}</span><X size={15} />
     </button>}
-    {dialog?.kind === 'host' && <HostDialog host={dialog.host} hosts={workspace.hosts} resources={resources} onClose={() => setDialog(undefined)}
+    {dialog?.kind === 'host' && <HostDialog host={dialog.host} group={dialog.group} hosts={workspace.hosts} resources={resources} onClose={() => setDialog(undefined)}
       onDelete={host => setDialog({ kind: 'delete', host })} onSave={async (host, secret) => {
         await api().saveHost(host, secret); await refresh(); setDialog(undefined)
       }} />}
     {dialog?.kind === 'auth' && <AuthDialog host={dialog.host} onClose={() => setDialog(dialog.keepOpen ? { kind: 'connections' } : undefined)}
-      onConnect={(host, secret) => create(host, secret, dialog.replace, dialog.keepOpen)} />}
+      allowSaved={!!dialog.replace} onConnect={(host, secret, remember) => create(host, secret, dialog.replace, dialog.keepOpen, remember)} />}
     {dialog?.kind === 'command' && <CommandDialog command={dialog.command} onClose={() => setDialog(undefined)}
       onSave={async input => { await api().saveCommand(input); await refresh(); setDialog(undefined) }}
       onRemove={async id => { await api().removeCommand(id); await refresh(); setDialog(undefined) }} />}
     {dialog?.kind === 'connections' && <ConnectionManager hosts={workspace.hosts} termius={termius} sources={sources}
-      onClose={() => setDialog(undefined)} onNew={() => setDialog({ kind: 'host' })} onEdit={host => setDialog({ kind: 'host', host })}
+      onClose={() => setDialog(undefined)} onNew={group => setDialog({ kind: 'host', group })} onEdit={host => setDialog({ kind: 'host', host })}
       onImport={() => setDialog({ kind: 'import' })}
+      onChanged={refresh} onTrace={host => setDialog({ kind: 'trace', host })}
       onLocal={connect} onTermius={connectTermius} onVault={() => setDialog({ kind: 'termius' })} />}
     {dialog?.kind === 'import' && <ImportDialog onClose={() => setDialog(undefined)} onImport={importProfiles}
       sources={sources} onDetect={detect} />}
+    {dialog?.kind === 'trace' && <TraceDialog key={dialog.host} host={dialog.host} onClose={() => setDialog(undefined)} />}
+    {dialog?.kind === 'localFiles' && <LocalFiles mode="browse" onClose={() => setDialog(undefined)} />}
+    {dialog?.kind === 'downloadFolder' && <LocalFiles mode="folder" initial={downloadFolder} onClose={() => setDialog(undefined)}
+      onChoose={async ([folder]) => setDownloadFolder(await api().setDownloadFolder(folder))} />}
+    {dialog?.kind === 'remoteFiles' && <Modal wide className="remote-file-dialog" title={fileSession ? `终端文件管理器 · ${fileSession.title}` : '终端文件管理器'}
+      onClose={() => setDialog(undefined)}>
+      {fileSession ? <Files key={fileSession.id} id={fileSession.id} cwd={cwd[fileSession.id]} onProblem={message} onEdit={setEditing} /> :
+        <p>该 SSH 会话已断开。</p>}
+    </Modal>}
     {dialog?.kind === 'termius' && <TermiusDialog hosts={workspace.hosts} resources={resources} onClose={() => setDialog(undefined)} onConnect={connectTermius}
       onCopied={() => Promise.all([refresh(), api().resources().then(setResources)])} />}
     {dialog?.kind === 'delete' && <Modal title="删除连接" onClose={() => setDialog(undefined)}>
@@ -456,6 +522,8 @@ export function App() {
     {dialog?.kind === 'resources' && <ResourcesDialog key={dialog.mode} mode={dialog.mode} resources={resources}
       onClose={() => setDialog({ kind: 'settings' })} onChange={() => api().resources().then(setResources)} />}
     {editing && <Suspense fallback={null}><TextEditor key={`${editing.id}:${editing.path}`} file={editing} onClose={() => setEditing(undefined)} /></Suspense>}
+    {trustRequests[0] && <TrustDialog key={trustRequests[0].id} request={trustRequests[0]}
+      onAnswer={answer => void api().answerHostTrust(trustRequests[0].id, answer).catch(message)} />}
   </div>
 }
 
@@ -546,10 +614,10 @@ export function Modal({ title, onClose, children, wide, className }: { title: st
   </dialog>
 }
 
-function HostDialog({ host, hosts, resources, onClose, onDelete, onSave }: {
-  host?: Host; hosts: Host[]; resources: Resources; onClose(): void; onDelete(host: Host): void; onSave(host: HostInput, secret?: Secret): Promise<void>
+function HostDialog({ host, group, hosts, resources, onClose, onDelete, onSave }: {
+  host?: Host; group?: string; hosts: Host[]; resources: Resources; onClose(): void; onDelete(host: Host): void; onSave(host: HostInput, secret?: Secret): Promise<void>
 }) {
-  const [draft, setDraft] = useState<HostInput>(host ?? newProfile)
+  const [draft, setDraft] = useState<HostInput>(host ?? { ...newProfile, group: group ?? '' })
   const [secret, setSecret] = useState('')
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
@@ -605,16 +673,48 @@ function HostDialog({ host, hosts, resources, onClose, onDelete, onSave }: {
   </Modal>
 }
 
-function AuthDialog({ host, onClose, onConnect }: { host: Host; onClose(): void; onConnect(host: Host, secret?: Secret): void }) {
+function AuthDialog({ host, allowSaved, onClose, onConnect }: { host: Host; allowSaved: boolean; onClose(): void; onConnect(host: Host, secret?: Secret, remember?: boolean): void }) {
   const [value, setValue] = useState('')
+  const [remember, setRemember] = useState(true)
+  const [saved, setSaved] = useState(false)
+  useEffect(() => {
+    if (!allowSaved) return
+    let active = true
+    void api().hasHostSecret(host.id).then(value => { if (active) setSaved(value) }, () => {})
+    return () => { active = false }
+  }, [allowSaved, host.id])
   return <Modal title={`连接 ${host.name}`} onClose={onClose}>
-    <form onSubmit={event => { event.preventDefault(); onConnect(host, value ? host.auth === 'key' ? { passphrase: value } : { password: value } : undefined) }}>
+    <form onSubmit={event => {
+      event.preventDefault()
+      onConnect(host, value ? host.auth === 'key' ? { passphrase: value } : { password: value } : undefined, remember && !!value)
+    }}>
       <p className="mono muted">{host.username}@{host.host}:{host.port}</p>
-      <label>{host.auth === 'key' ? '私钥口令' : 'SSH 密码'}<input autoFocus type="password" value={value}
-        onChange={event => setValue(event.target.value)} placeholder="留空使用已保存的凭据" autoComplete="off" /></label>
+      <label>{host.auth === 'key' ? '私钥口令' : 'SSH 密码'}<input data-initial-focus type="password" value={value}
+        required={host.auth === 'password' && !saved} onChange={event => setValue(event.target.value)}
+        placeholder={saved ? '留空使用本机已保存的凭据' : host.auth === 'key' ? '如私钥已加密，请输入口令' : '输入此连接的 SSH 密码'} autoComplete="off" /></label>
+      <label className="remember-host"><input type="checkbox" checked={remember} onChange={event => setRemember(event.target.checked)} />
+        连接成功后加密保存到本机</label>
       <div className="dialog-actions"><button type="button" className="muted-button" onClick={onClose}>取消</button>
         <button type="submit" className="accent-button"><Cable size={15} /> 连接</button></div>
     </form>
+  </Modal>
+}
+
+function TrustDialog({ request, onAnswer }: { request: HostTrust; onAnswer(value: boolean): void }) {
+  const changed = request.previous.length > 0
+  return <Modal title="SSH 主机指纹" className="trust-dialog" onClose={() => onAnswer(false)}>
+    <div className="trust-intro"><ShieldAlert size={22} /><div>
+      <strong>{changed ? `${request.address} 的主机指纹已变化` : `首次连接 ${request.address}`}</strong>
+      <p>请通过可信途径核对服务器指纹。确认后，信任记录保存在本机。</p>
+    </div></div>
+    {changed && <div className="trust-key"><strong>此前信任的指纹</strong>
+      {request.previous.map(fingerprint => <code key={fingerprint}>{fingerprint}</code>)}</div>}
+    <div className="trust-key"><strong>服务器当前提供的指纹{request.algorithm ? ` · ${request.algorithm}` : ''}</strong>
+      <code>{request.fingerprint}</code></div>
+    <div className="dialog-actions">
+      <button data-initial-focus type="button" className="muted-button" onClick={() => onAnswer(false)}>取消</button>
+      <button type="button" className="accent-button" onClick={() => onAnswer(true)}>{changed ? '更新本机信任并连接' : '信任并连接'}</button>
+    </div>
   </Modal>
 }
 

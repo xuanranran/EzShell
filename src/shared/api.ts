@@ -65,23 +65,35 @@ export type Host = HostInput & { readonly id: string }
 export type QuickInput = z.infer<typeof quickSchema>
 export type QuickCommand = QuickInput & { readonly id: string }
 export type Secret = z.infer<typeof secretSchema>
-export type SessionRequest = { id: string; hostId?: string; termiusHostId?: string; localShell?: LocalShell; secret?: Secret; cols: number; rows: number }
+export type SessionRequest = { id: string; hostId?: string; termiusHostId?: string; localShell?: LocalShell; secret?: Secret; rememberSecret?: boolean; cols: number; rows: number }
 export type SessionEvent =
   | { id: string; kind: 'output'; data: Uint8Array | string }
   | { id: string; kind: 'status'; status: 'ready' | 'closed' | 'error'; message?: string }
   | { id: string; kind: 'cwd'; path: string }
+export type HostTrust = { id: string; address: string; fingerprint: string; previous: string[]; algorithm?: string }
 export type FileEntry = { name: string; kind: 'directory' | 'file' | 'link'; size: number; modified: number; mode?: number; user?: string; group?: string }
 export const fileKindSchema = z.enum(['directory', 'file', 'link'])
 export type FileMenuAction = 'refresh' | 'open' | 'text' | 'system' | 'external' | 'editor' | 'copy' | 'download' | 'upload' |
   'archive' | 'mkdir' | 'createFile' | 'rename' | 'delete' | 'recursive' | 'permissions'
 export type ProcessMenuAction = 'details' | 'pid' | 'command' | 'executable'
-export type TerminalMenuAction = 'copy' | 'paste' | 'pasteSelection' | 'find' | 'reconnect'
+export type TerminalMenuAction = 'copy' | 'paste' | 'pasteSelection' | 'find' | 'clear' | 'reconnect'
 export type Directory = { path: string; entries: FileEntry[] }
 export type FileEdit = { path: string; text: string; version: string }
-export type Transfer = { id: string; name: string; status: 'running' | 'done' | 'error'; bytes: number; total: number; error?: string }
+export type Transfer = { id: string; name: string; sessionId: string; direction: 'upload' | 'download'; destination?: string;
+  status: 'running' | 'done' | 'error'; bytes: number; total: number; error?: string }
 export type Forward = { id: string; address: string; port: number; target: string; targetPort: number }
 export type Workspace = { hosts: Host[]; commands: QuickCommand[]; history: string[] }
-export type ImportResult = { added: number; skipped: number; name: string }
+export type ImportResult = { added: number; skipped: number; name: string; needsCredential?: number }
+export type LibraryItem = { kind: 'host'; id: string } | { kind: 'folder'; group: string }
+export type LibraryChange =
+  | { action: 'folder'; parent: string; name: string }
+  | { action: 'rename'; item: LibraryItem; name: string }
+  | { action: 'paste'; item: LibraryItem; parent: string; move: boolean }
+  | { action: 'delete'; item: LibraryItem }
+  | { action: 'restore'; id: string }
+export type LibraryView = { groups: string[]; trash: { id: string; name: string; count: number }[] }
+export type LocalDirectory = { path: string; parent?: string; entries: (FileEntry & { path: string })[] }
+export type LocalPlace = { label: string; path: string }
 export type ImportSource = { path: string; hosts: number; invalid: number }
 export type HostProcess = { pid: number; started?: string; user: string; name: string; memoryKiB?: number; cpu?: number; command?: string; executable?: string }
 export type ProcessDetails = { executable?: string; cwd?: string; environment?: { name: string; value: string }[]; truncated?: boolean }
@@ -101,6 +113,12 @@ export interface DesktopApi {
   workspace(): Promise<Workspace>
   saveHost(host: HostInput, secret?: Secret): Promise<Host>
   removeHost(id: string): Promise<void>
+  hasHostSecret(id: string): Promise<boolean>
+  onHostTrust(listener: (request: HostTrust) => void): () => void
+  onHostTrustClosed(listener: (id: string) => void): () => void
+  answerHostTrust(id: string, trust: boolean): Promise<void>
+  library(): Promise<LibraryView>
+  changeLibrary(input: LibraryChange): Promise<LibraryView>
   keyFile(): Promise<string | null>
   resources(): Promise<Resources>
   localShells(): Promise<LocalShell[]>
@@ -115,7 +133,7 @@ export interface DesktopApi {
   recordCommand(command: string): Promise<void>
   findFinalShell(): Promise<ImportSource[]>
   importWorkspace(kind: 'folder' | 'backup', detectedPath?: string): Promise<ImportResult | null>
-  exportWorkspace(): Promise<boolean>
+  exportWorkspace(item?: LibraryItem): Promise<boolean>
   openVendor(): Promise<void>
   finalShellPull(credentials: FinalShellCredentials): Promise<FinalShellResult>
   termiusView(): Promise<TermiusView>
@@ -156,8 +174,16 @@ export interface DesktopApi {
   chooseEditor(): Promise<string | null>
   openRemote(id: string, path: string, mode: 'external' | 'system'): Promise<string | null>
   finishExternal(handle: string, save: boolean): Promise<void>
-  upload(id: string, path: string): Promise<boolean>
+  upload(id: string, path: string, localFiles?: string[]): Promise<boolean>
   download(id: string, path: string): Promise<boolean>
+  localPlaces(): Promise<LocalPlace[]>
+  localDirectory(path: string): Promise<LocalDirectory>
+  fileTypeIcon(type: string): Promise<string | undefined>
+  revealLocal(path: string): Promise<void>
+  downloadFolder(): Promise<string>
+  setDownloadFolder(path: string | null): Promise<string>
+  traceHost(host: string): Promise<DiagnosticSection[]>
+  measureDownload(id: string): Promise<{ bytes: number; milliseconds: number }>
   stats(id: string): Promise<HostStats>
   processes(id: string): Promise<HostProcess[]>
   processDetails(id: string, pid: number, started?: string): Promise<ProcessDetails>

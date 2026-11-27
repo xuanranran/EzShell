@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { detectFinalShell, readFinalShell, Store } from '../src/main/store'
+import { downloadName, localDirectory, publishDownload } from '../src/main/desktop-files'
 
 test('imports local FinalShell SSH records without storing their credentials', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'workbench-import-'))
@@ -31,6 +32,50 @@ test('imports local FinalShell SSH records without storing their credentials', a
   await loaded.load()
   assert.equal(loaded.workspace.hosts.length, 1)
   assert.equal(loaded.workspace.hosts[0].group, '')
+  assert.equal(loaded.missingFinalShellCredentials(backup.hosts), 1)
+  await loaded.rememberHostSecret(loaded.workspace.hosts[0], undefined, 'encrypted-placeholder')
+  assert.equal(loaded.missingFinalShellCredentials(backup.hosts), 0)
+})
+
+test('copies device folders and restores deleted encrypted credentials', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'workbench-library-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const disk = path.join(root, 'data.json')
+  const store = new Store(disk)
+  await store.changeLibrary({ action: 'folder', parent: '', name: '设备' })
+  await store.changeLibrary({ action: 'folder', parent: '设备', name: '过渡' })
+  const host = await store.saveHost({ name: 'Fixture', host: 'localhost', port: 2222, username: 'fixture', auth: 'password', group: '设备 / 过渡' }, 'sealed-by-os')
+  await store.changeLibrary({ action: 'rename', item: { kind: 'folder', group: '设备 / 过渡' }, name: '服务器' })
+  assert.equal(store.host(host.id).group, '设备 / 服务器')
+  await store.changeLibrary({ action: 'paste', item: { kind: 'folder', group: '设备 / 服务器' }, parent: '', move: false })
+  const copy = store.workspace.hosts.find(item => item.group === '服务器')!
+  assert.notEqual(copy.id, host.id)
+  assert.equal(store.secret(copy.id), 'sealed-by-os')
+  assert.ok(!JSON.stringify(store.exportConnections({ kind: 'folder', group: '设备' })).includes('sealed-by-os'))
+  await assert.rejects(store.changeLibrary({ action: 'paste', item: { kind: 'folder', group: '设备' }, parent: '设备 / 服务器', move: true }), /之外/)
+  await store.changeLibrary({ action: 'delete', item: { kind: 'folder', group: '设备' } })
+  assert.equal(store.secret(host.id), undefined)
+  const restarted = new Store(disk)
+  await restarted.load()
+  assert.equal(restarted.library.trash[0].count, 1)
+  await restarted.changeLibrary({ action: 'restore', id: restarted.library.trash[0].id })
+  assert.equal(restarted.secret(host.id), 'sealed-by-os')
+  assert.deepEqual(new Set(restarted.library.groups), new Set(['设备', '设备 / 服务器', '服务器']))
+})
+
+test('publishes concurrent downloads without overwriting an existing local file', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'workbench-download-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const existing = path.join(root, 'report.txt')
+  const first = path.join(root, 'stage-a')
+  const second = path.join(root, 'stage-b')
+  await Promise.all([writeFile(existing, 'previous'), writeFile(first, 'first'), writeFile(second, 'second')])
+  const paths = await Promise.all([publishDownload(first, existing), publishDownload(second, existing)])
+  assert.equal(await readFile(existing, 'utf8'), 'previous')
+  assert.deepEqual(new Set(paths.map(file => path.basename(file))), new Set(['report (1).txt', 'report (2).txt']))
+  assert.deepEqual(await Promise.all(paths.map(file => readFile(file, 'utf8'))), ['first', 'second'])
+  assert.ok((await localDirectory(root)).entries.some(entry => entry.name === path.basename(paths[0])))
+  assert.equal(downloadName('/tmp/CON.txt'), '_CON.txt')
 })
 
 test('writes concurrent updates in order and remaps imported jump hosts', async t => {

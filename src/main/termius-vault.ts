@@ -1,7 +1,7 @@
 import { createHash, randomInt } from 'node:crypto'
 import { utils } from 'ssh2'
 import type { TermiusHostInput, TermiusItemKind, TermiusView } from '../shared/api'
-import { openTermius, type TermiusConnection, type TermiusLogin, type WireObject } from './termius-api'
+import { openTermius, termiusSessionRejected, type TermiusConnection, type TermiusLogin, type TermiusResume, type WireObject } from './termius-api'
 
 const encryptedFields = {
   host_set: ['address', 'label', 'cloud_instance_id', 'cloud_instance_type'],
@@ -90,6 +90,7 @@ export class TermiusVault {
   private timer?: NodeJS.Timeout
   private pending: Promise<unknown> = Promise.resolve()
   private stopped = false
+  private forget?: () => Promise<void>
 
   constructor(private readonly deviceId: () => Promise<string>, private readonly notify: (view: TermiusView) => void,
     private readonly connect = openTermius) {}
@@ -115,7 +116,7 @@ export class TermiusVault {
 
   get accountId() { return this.connection?.accountId }
 
-  login(credentials: TermiusLogin) {
+  login(credentials: TermiusLogin, persist?: (data: TermiusResume) => Promise<void>) {
     return this.run(async () => {
       if (this.connection) throw new Error('请先退出当前 Termius 账号。')
       const connection = await this.connect(credentials, await this.deviceId())
@@ -130,19 +131,50 @@ export class TermiusVault {
         this.disconnect()
         throw error
       }
+      if (connection.resume && persist) {
+        try { await persist(connection.resume) }
+        catch { this.error = '本机无法保存 Termius 会话，关闭应用后需重新登录。'; this.notify(this.view()) }
+      }
       this.schedule()
       return this.view()
     })
   }
 
-  logout() { return this.run(() => this.disconnect()) }
+  restore(load: () => Promise<TermiusConnection | undefined>, forget: () => Promise<void>) {
+    return this.run(async () => {
+      this.forget = forget
+      if (this.connection || this.stopped) return
+      const connection = await load()
+      if (!connection) return
+      if (this.stopped) { connection.close(); return }
+      this.connection = connection
+      this.notify(this.view())
+      try { await this.sync(true) }
+      catch (error) {
+        if (await this.expire(error)) return
+        this.error = '暂未连上 Termius，将自动重试。'
+        this.notify(this.view())
+      }
+      this.schedule()
+    })
+  }
+
+  logout() { return this.run(async () => { await this.forget?.(); this.disconnect() }) }
 
   dispose() {
     this.stopped = true
     this.disconnect()
   }
 
-  refresh() { return this.run(() => this.sync(true)) }
+  refresh() {
+    return this.run(async () => {
+      try { return await this.sync(true) }
+      catch (error) {
+        if (await this.expire(error)) throw new Error('Termius 会话已过期，请重新登录。')
+        throw error
+      }
+    })
+  }
 
   localHost(id: string) {
     const row = this.data.host_set.get(id)
@@ -328,6 +360,13 @@ export class TermiusVault {
     this.notify(this.view())
   }
 
+  private async expire(error: unknown) {
+    if (!termiusSessionRejected(error)) return false
+    await this.forget?.().catch(() => {})
+    this.disconnect()
+    return true
+  }
+
   private run<T>(action: () => T | Promise<T>) {
     const result = this.pending.then(action)
     this.pending = result.catch(() => {})
@@ -341,7 +380,10 @@ export class TermiusVault {
       void this.run(async () => {
         if (!this.connection || this.stopped) return
         try { await this.sync(false) }
-        catch { this.error = '自动同步暂不可用，保留最近读取的数据。'; this.notify(this.view()) }
+        catch (error) {
+          if (await this.expire(error)) return
+          this.error = '自动同步暂不可用，保留最近读取的数据。'; this.notify(this.view())
+        }
       }).finally(() => this.schedule())
     }, this.error ? 15000 : 5000)
     this.timer.unref()

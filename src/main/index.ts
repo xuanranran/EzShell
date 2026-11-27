@@ -1,6 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, safeStorage, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { z } from 'zod'
 import { diagnosticSchema, fileKindSchema, finalShellCredentials, hostSchema, localShellSchema, proxySchema, quickSchema, secretSchema, termiusCredentials, termiusHostInput, type Secret } from '../shared/api'
@@ -13,6 +13,9 @@ import { Sessions } from './sessions'
 import { detectFinalShell, readBackup, readFinalShell, Store, writeAtomic } from './store'
 import { TermiusVault, type CloudKey } from './termius-vault'
 import { rendererSource } from './renderer-source'
+import { downloadName, localDirectory } from './desktop-files'
+import { traceRoute } from './diagnostics'
+import { resumeTermius, termiusResumeSchema } from './termius-api'
 
 const rendererPath = path.join(__dirname, '../renderer/index.html')
 const isRendererUrl = rendererSource(rendererPath)
@@ -24,9 +27,21 @@ const rows = z.number().int().min(1).max(600)
 const sshHost = hostSchema.shape.host
 const remotePath = z.string().min(1).max(4096).refine(value => !value.includes('\0'))
 const basename = z.string().min(1).max(255).refine(value => !/[\/\\\0]/.test(value) && !['.', '..'].includes(value))
-const request = z.object({ id: uuid, hostId: uuid.optional(), termiusHostId: z.string().min(1).max(80).optional(), secret: secretSchema.optional(), localShell: localShellSchema.optional(), cols, rows })
+const request = z.object({ id: uuid, hostId: uuid.optional(), termiusHostId: z.string().min(1).max(80).optional(), secret: secretSchema.optional(),
+  rememberSecret: z.boolean().optional(), localShell: localShellSchema.optional(), cols, rows })
   .refine(value => !(value.hostId && value.termiusHostId))
 const fileEdit = z.object({ path: remotePath, text: z.string().max(1048576), version: z.string().regex(/^[a-f0-9]{64}$/) })
+const groupName = hostSchema.shape.group
+const folderName = hostSchema.shape.name.refine(value => !value.includes('/') && !value.includes('\\') && !/^[.]{1,2}$/.test(value))
+const libraryItem = z.discriminatedUnion('kind', [z.object({ kind: z.literal('host'), id: uuid }), z.object({ kind: z.literal('folder'), group: groupName })])
+const libraryChange = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('folder'), parent: groupName, name: folderName }),
+  z.object({ action: z.literal('rename'), item: libraryItem, name: hostSchema.shape.name }).refine(value =>
+    value.item.kind !== 'folder' || folderName.safeParse(value.name).success, '文件夹名称无效。'),
+  z.object({ action: z.literal('paste'), item: libraryItem, parent: groupName, move: z.boolean() }),
+  z.object({ action: z.literal('delete'), item: libraryItem }),
+  z.object({ action: z.literal('restore'), id: uuid }),
+])
 
 let mainWindow: BrowserWindow | undefined
 let sessions: Sessions | undefined
@@ -72,12 +87,16 @@ async function start() {
     },
   })
   const window = mainWindow
+  const windowAbort = new AbortController()
+  const defaultDownloads = path.join(app.getPath('desktop'), 'Workbench 下载')
+  const downloadFolder = () => store.downloadFolder ?? defaultDownloads
   window.removeMenu()
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', event => event.preventDefault())
   window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
   window.once('ready-to-show', () => window.show())
   window.once('closed', () => {
+    windowAbort.abort()
     sessions?.closeAll()
     mainWindow = undefined
   })
@@ -94,6 +113,17 @@ async function start() {
       return id
     }
   }, view => send('termius', view))
+  const termiusSessionFile = path.join(app.getPath('userData'), 'termius-session.json')
+  void termius.restore(async () => {
+    const file = await readFile(termiusSessionFile, 'utf8').catch(error => {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      return undefined
+    })
+    if (!file) return undefined
+    const ciphertext = z.string().max(65536).parse(JSON.parse(file))
+    const decrypted = await safeStorage.decryptStringAsync(Buffer.from(ciphertext, 'base64'))
+    return resumeTermius(termiusResumeSchema.parse(JSON.parse(decrypted.result)))
+  }, () => rm(termiusSessionFile, { force: true })).catch(() => {})
   window.once('closed', () => termius.dispose())
   const localSecret = async (id: string) => {
     const encoded = store.secret(id)
@@ -101,20 +131,24 @@ async function start() {
     const decrypted = await safeStorage.decryptStringAsync(Buffer.from(encoded, 'base64'))
     return secretSchema.parse(JSON.parse(decrypted.result))
   }
+  const trustRequests = new Map<string, (trust: boolean) => void>()
   const connections = new Sessions(
     store,
     localSecret,
-    async ({ host, fingerprint, previous, algorithm, cloud, signal }) => {
-      const changed = previous.length > 0
-      const target = displayEndpoint([host.host, host.port])
-      const current = `${fingerprint}${algorithm ? ` (${algorithm})` : ''}`
-      const confirm = await dialog.showMessageBox(window, {
-        type: 'warning', title: 'SSH 主机指纹', message: changed ? `${target} 的主机指纹已变化` : `首次连接 ${target}`,
-        detail: `请通过可信途径核对服务器指纹。\n\n${changed ? `此前信任的指纹\n${previous.join('\n')}\n\n` : ''}服务器当前提供的指纹\n${current}${cloud ? '\n\n确认后，信任记录保存在本机。' : ''}`,
-        buttons: ['取消', changed ? '更新本机信任并连接' : '信任并连接'], defaultId: 0, cancelId: 0, noLink: true, signal,
-      })
-      return confirm.response === 1
-    },
+    ({ host, fingerprint, previous, algorithm, signal }) => new Promise<boolean>(resolve => {
+      if (signal.aborted || window.isDestroyed()) { resolve(false); return }
+      const id = randomUUID()
+      const abort = () => finish(false)
+      const finish = (trusted: boolean) => {
+        signal.removeEventListener('abort', abort)
+        trustRequests.delete(id)
+        send('hostTrustClosed', id)
+        resolve(trusted)
+      }
+      trustRequests.set(id, finish)
+      signal.addEventListener('abort', abort, { once: true })
+      send('hostTrust', { id, address: displayEndpoint([host.host, host.port]), fingerprint, previous, algorithm })
+    }),
     event => send('session', event),
     event => send('transfer', event),
     async id => {
@@ -144,6 +178,7 @@ async function start() {
   const at = z.tuple([uuid, remotePath])
 
   handle('workspace', empty, () => store.workspace)
+  handle('answerHostTrust', z.tuple([uuid, z.boolean()]), (id, trusted) => { trustRequests.get(id)?.(trusted) })
   const cloudId = z.string().min(1).max(80)
   const cloudKind = z.enum(['host', 'key', 'fingerprint'])
   const endpointSchema = z.tuple([sshHost, remotePort])
@@ -168,7 +203,7 @@ async function start() {
   }
   handle('termiusView', empty, () => termius.view())
   handle('termiusLogin', z.tuple([termiusCredentials]), async credentials => {
-    try { return await termius.login(credentials) }
+    try { return await termius.login(credentials, async resume => writeAtomic(termiusSessionFile, await protect(JSON.stringify(resume)))) }
     catch (error) {
       if (error instanceof z.ZodError) {
         throw new Error('Termius 返回了当前版本无法识别的字段（' + error.issues.map(issue => issue.path.join('.')).slice(0, 4).join('、') + '）。')
@@ -233,6 +268,9 @@ async function start() {
     return store.saveHost(host)
   })
   handle('removeHost', id, value => store.removeHost(value))
+  handle('hasHostSecret', id, value => !!store.secret(value))
+  handle('library', empty, () => store.library)
+  handle('changeLibrary', z.tuple([libraryChange]), input => store.changeLibrary(input))
   handle('saveCommand', z.tuple([quickSchema]), command => store.saveCommand(command))
   handle('removeCommand', id, value => store.removeCommand(value))
   handle('recordCommand', z.tuple([z.string().trim().min(1).max(8192)]), command => store.record(command))
@@ -285,14 +323,15 @@ async function start() {
     const imported = isFinalShell ? await readFinalShell(selected) : { backup: await readBackup(selected), invalid: 0 }
     if (isFinalShell && !imported.backup.hosts.length) throw new Error('此目录没有可导入的 FinalShell SSH 连接。')
     const merged = await store.merge(imported.backup, isFinalShell)
-    return { added: merged.added, skipped: merged.skipped + imported.invalid, name: path.basename(selected) }
+    return { added: merged.added, skipped: merged.skipped + imported.invalid, name: path.basename(selected),
+      needsCredential: isFinalShell ? store.missingFinalShellCredentials(imported.backup.hosts) : undefined }
   })
-  handle('exportWorkspace', empty, async () => {
+  handle('exportWorkspace', z.tuple([libraryItem.optional()]), async item => {
     const result = await dialog.showSaveDialog(window, {
       defaultPath: 'shell-workbench-backup.json', filters: [{ name: 'JSON', extensions: ['json'] }],
     })
     if (result.canceled || !result.filePath) return false
-    await writeAtomic(result.filePath, { format: 'shell-workbench', version: 1, ...store.workspace })
+    await writeAtomic(result.filePath, { format: 'shell-workbench', version: 1, ...store.exportConnections(item) })
     return true
   })
   handle('openVendor', empty, () => shell.openExternal('https://www.hostbuf.com/t/1081.html'))
@@ -312,8 +351,16 @@ async function start() {
     } finally { syncing = false }
   })
 
-  handle('createSession', z.tuple([request]), params => {
-    if (!params.termiusHostId) return connections.create(params)
+  handle('createSession', z.tuple([request]), async params => {
+    if (!params.termiusHostId) {
+      const host = params.rememberSecret && params.hostId ? store.host(params.hostId) : undefined
+      const previous = host && store.secret(host.id)
+      const secret = host?.auth === 'password' && params.secret?.password ? { password: params.secret.password } :
+        host?.auth === 'key' && params.secret?.passphrase ? { passphrase: params.secret.passphrase } : undefined
+      await connections.create(params)
+      if (host && secret) await store.rememberHostSecret(host, previous, await protect(JSON.stringify(secret)))
+      return
+    }
     try {
       const source = termius.localHost(params.termiusHostId)
       const host = hostSchema.parse({ ...source, id: undefined, auth: source.key ? 'key' : source.password ? 'password' : 'agent' })
@@ -352,36 +399,91 @@ async function start() {
   handle('chooseEditor', empty, () => remoteFiles.chooseEditor())
   handle('openRemote', z.tuple([uuid, remotePath, z.enum(['external', 'system'])]), (...args) => remoteFiles.open(...args))
   handle('finishExternal', z.tuple([uuid, z.boolean()]), (...args) => remoteFiles.finish(...args))
-  handle('upload', at, async (value, parent) => {
-    const result = await dialog.showOpenDialog(window, { title: '上传文件', properties: ['openFile'] })
-    if (result.canceled) return false
-    const local = result.filePaths[0]
-    const name = basename.parse(path.basename(local))
+  const localPath = remotePath.refine(value => path.isAbsolute(value))
+  handle('localPlaces', empty, () => {
+    const places = [
+      { label: '桌面', path: app.getPath('desktop') }, { label: '当前下载位置', path: downloadFolder() },
+      { label: '下载', path: app.getPath('downloads') }, { label: '文档', path: app.getPath('documents') },
+      { label: '用户目录', path: app.getPath('home') },
+    ]
+    const roots = [...new Set(places.map(place => path.parse(place.path).root))]
+    return [...places, ...roots.map(root => ({ label: root, path: root }))]
+  })
+  handle('localDirectory', z.tuple([localPath]), target => {
+    if (target === defaultDownloads && !store.downloadFolder) return mkdir(target, { recursive: true }).then(() => localDirectory(target))
+    return localDirectory(target)
+  })
+  const fileIcons = new Map<string, Promise<string | undefined>>()
+  let iconFolder: Promise<string> | undefined
+  handle('fileTypeIcon', z.tuple([z.string().regex(/^(?:folder|generic|\.[a-z0-9_-]{1,12})$/)]), type => {
+    if (process.platform !== 'win32') return undefined
+    const cached = fileIcons.get(type)
+    if (cached) return cached
+    if (fileIcons.size >= 128) return undefined
+    const query = (async () => {
+      const directory = await (iconFolder ??= mkdtemp(path.join(app.getPath('temp'), 'workbench-icons-')))
+      const object = type === 'folder' ? directory : path.join(directory, 'file' + (type === 'generic' ? '' : type))
+      if (type !== 'folder') await writeFile(object, '', { flag: 'wx' })
+      const icon = await app.getFileIcon(object, { size: 'small' })
+      return icon.isEmpty() ? undefined : icon.toDataURL()
+    })().catch(() => undefined)
+    fileIcons.set(type, query)
+    return query
+  })
+  window.once('closed', () => {
+    const directory = iconFolder
+    if (directory) void Promise.allSettled(fileIcons.values()).then(() => directory).then(folder =>
+      rm(folder, { recursive: true, force: true })).catch(() => {})
+  })
+  handle('revealLocal', z.tuple([localPath]), async target => {
+    if (target === downloadFolder()) await mkdir(target, { recursive: true })
+    if ((await stat(target)).isDirectory()) {
+      const error = await shell.openPath(target)
+      if (error) throw new Error('无法在系统文件管理器中打开目录。')
+    } else shell.showItemInFolder(target)
+  })
+  handle('downloadFolder', empty, downloadFolder)
+  handle('setDownloadFolder', z.tuple([localPath.nullable()]), async target => {
+    if (target && !(await stat(target)).isDirectory()) throw new Error('请选择有效的本机目录。')
+    await store.setDownloadFolder(target ?? undefined)
+    return downloadFolder()
+  })
+  handle('upload', z.tuple([uuid, remotePath, z.array(localPath).min(1).max(50).optional()]), async (value, parent, files) => {
+    const sources = files ?? (await dialog.showOpenDialog(window, { title: '上传文件', properties: ['openFile'] })).filePaths
+    if (!sources.length) return false
     const directory = await connections.directory(value, parent)
-    if (directory.entries.some(entry => entry.name === name)) {
-      const confirm = await dialog.showMessageBox(window, {
-        type: 'warning', message: `覆盖远程文件 ${name}？`, buttons: ['取消', '覆盖'],
-        defaultId: 0, cancelId: 0, noLink: true,
-      })
-      if (confirm.response !== 1) return false
+    const present = new Set(directory.entries.map(entry => entry.name))
+    let uploaded = false
+    for (const local of sources) {
+      if (!(await stat(local)).isFile()) throw new Error('请选择普通文件上传。')
+      const name = basename.parse(path.basename(local))
+      if (present.has(name)) {
+        const confirm = await dialog.showMessageBox(window, {
+          type: 'warning', message: `覆盖远程文件 ${name}？`, buttons: ['跳过', '覆盖'],
+          defaultId: 0, cancelId: 0, noLink: true,
+        })
+        if (confirm.response !== 1) continue
+      }
+      await connections.transfer(value, local, path.posix.join(directory.path, name), true)
+      present.add(name)
+      uploaded = true
     }
-    await connections.transfer(value, local, path.posix.join(directory.path, name), true)
-    return true
+    return uploaded
   })
   handle('download', at, async (value, remote) => {
-    const name = path.posix.basename(remote).replace(/[<>:"/\\|?*]/g, '_')
-    const result = await dialog.showSaveDialog(window, { title: '下载文件', defaultPath: path.join(app.getPath('downloads'), name) })
-    if (result.canceled || !result.filePath) return false
-    await connections.transfer(value, result.filePath, remote, false)
+    const target = downloadFolder()
+    await mkdir(target, { recursive: true })
+    await connections.transfer(value, path.join(target, downloadName(remote)), remote, false)
     return true
   })
   handle('archive', at, async (value, remote) => {
-    const name = path.posix.basename(remote).replace(/[<>:"/\\|?*]/g, '_') || 'remote-files'
-    const result = await dialog.showSaveDialog(window, { title: '打包下载', defaultPath: path.join(app.getPath('downloads'), name + '.tar.gz') })
-    if (!result.filePath || result.canceled) return false
-    await connections.archive(value, remote, result.filePath)
+    const target = downloadFolder()
+    await mkdir(target, { recursive: true })
+    await connections.archive(value, remote, path.join(target, downloadName(remote) + '.tar.gz'))
     return true
   })
+  handle('traceHost', z.tuple([sshHost]), host => traceRoute(host, windowAbort.signal))
+  handle('measureDownload', id, value => connections.measureDownload(value))
   handle('stats', id, value => connections.stats(value))
   handle('processes', id, value => connections.processes(value))
   handle('processDetails', z.tuple([uuid, z.number().int().min(1).max(2147483647), z.string().regex(/^\d{1,20}$/).optional()]),

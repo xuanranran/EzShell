@@ -71,8 +71,13 @@ export function sealTermius(system: Cryptor, message: Buffer) {
 export function legacyTermius(password: string, salt: Buffer, hmacSalt: Buffer) {
   const key = pbkdf2Sync(password, salt, 10000, 32, 'sha1')
   const hmacKey = pbkdf2Sync(password, hmacSalt, 10000, 32, 'sha1')
+  return legacyTermiusKeys(key, hmacKey, salt, hmacSalt)
+}
+
+export function legacyTermiusKeys(key: Buffer, hmacKey: Buffer, salt: Buffer, hmacSalt: Buffer) {
   const digest = (payload: Buffer) => createHmac('sha256', hmacKey).update(payload).digest()
   return {
+    material: [key, hmacKey, salt, hmacSalt].map(value => value.toString('base64')) as [string, string, string, string],
     encrypt(text: string) {
       const iv = randomBytes(16)
       const cipher = createCipheriv('aes-256-cbc', key, iv)

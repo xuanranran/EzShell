@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowDownToLine, ArrowUp, ArrowUpToLine, Cable, ChevronDown, ChevronRight, File, Folder, FolderOpen, FolderPlus, RefreshCw, Search } from 'lucide-react'
+import { ArrowDownToLine, ArrowUp, ArrowUpToLine, ChevronDown, ChevronRight, Folder, FolderPlus, RefreshCw, Search } from 'lucide-react'
 import type { Directory, FileEntry, FileMenuAction, Transfer } from '../shared/api'
 import { Modal } from './app'
 import type { FileOpen } from './inspector'
 import { cleanError } from './terminal'
+import { LocalFiles } from './desktop-files'
+import { SystemFileIcon } from './system-file-icon'
 
 const api = () => window.workbench
 const join = (folder: string, name: string) => (folder === '/' ? '' : folder) + '/' + name
@@ -12,7 +14,9 @@ type EditAction = { kind: 'mkdir' | 'createFile' | 'rename' | 'delete' | 'recurs
 type SortKey = 'name' | 'size' | 'type' | 'modified' | 'mode' | 'owner'
 
 const columns: [SortKey, string][] = [['name', '文件名'], ['size', '大小'], ['type', '类型'], ['modified', '修改时间'], ['mode', '权限'], ['owner', '用户 / 用户组']]
-const actionTitles = { mkdir: '新建文件夹', createFile: '新建文件', rename: '重命名', delete: '删除远程项目', recursive: '递归删除文件夹', permissions: '文件权限' }
+const actionTitles = { mkdir: '新建文件夹', createFile: '新建文件', rename: '重命名', delete: '删除远程项目', recursive: '递归删除文件夹', permissions: '修改文件权限' }
+const permissionGroups = [['所有者', 6], ['组', 3], ['其他', 0]] as const
+const permissionBits = [['读取', 4], ['写入', 2], ['执行', 1]] as const
 
 function typeName(entry: FileEntry) {
   if (entry.kind === 'directory') return '文件夹'
@@ -45,8 +49,10 @@ export function Files({ id, cwd, onProblem, onEdit }: { id: string; cwd?: string
   const [selected, setSelected] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [transfer, setTransfer] = useState<Transfer>()
+  const [uploadTarget, setUploadTarget] = useState<string>()
   const [action, setAction] = useState<EditAction>()
   const [name, setName] = useState('')
+  const [mode, setMode] = useState<number>()
   const [following, setFollowing] = useState(false)
   const [external, setExternal] = useState<{ handle: string; path: string }>()
   const [error, setError] = useState('')
@@ -86,7 +92,7 @@ export function Files({ id, cwd, onProblem, onEdit }: { id: string; cwd?: string
   }
 
   useEffect(() => { void enter('.'); void branch('/') }, [id])
-  useEffect(() => api().onTransfer(setTransfer), [])
+  useEffect(() => api().onTransfer(event => { if (event.sessionId === id) setTransfer(event) }), [id])
   useEffect(() => { if (following && cwd && cwd !== current) void enter(cwd) }, [cwd, following])
   useEffect(() => {
     if (!current?.startsWith('/') || current === '/') return
@@ -122,11 +128,7 @@ export function Files({ id, cwd, onProblem, onEdit }: { id: string; cwd?: string
         else if (entry) await api().download(id, path)
         break
       case 'archive': await api().archive(id, path); break
-      case 'upload': {
-        const target = entry?.kind === 'directory' ? path : folder
-        if (await api().upload(id, target)) await enter(target)
-        break
-      }
+      case 'upload': setUploadTarget(entry?.kind === 'directory' ? path : folder); break
       case 'editor': await api().chooseEditor(); break
       case 'system': await api().openRemote(id, path, 'system'); break
       case 'external': {
@@ -135,8 +137,8 @@ export function Files({ id, cwd, onProblem, onEdit }: { id: string; cwd?: string
         break
       }
       default:
-        setName(picked === 'rename' ? entry?.name ?? '' : picked === 'permissions' && entry?.mode !== undefined ?
-          (entry.mode & 0o7777).toString(8).padStart(3, '0') : '')
+        setName(picked === 'rename' ? entry?.name ?? '' : '')
+        setMode(entry?.mode === undefined ? undefined : entry.mode & 0o7777)
         setAction({ kind: picked, path: picked === 'mkdir' || picked === 'createFile' ? folder : path, entry })
     }
   }
@@ -149,7 +151,10 @@ export function Files({ id, cwd, onProblem, onEdit }: { id: string; cwd?: string
       if (kind === 'mkdir') await api().mkdir(id, path, name)
       else if (kind === 'createFile') await api().createFile(id, path, name)
       else if (kind === 'rename' && entry) await api().rename(id, parent(path), entry.name, name)
-      else if (kind === 'permissions') await api().chmod(id, path, parseInt(name, 8))
+      else if (kind === 'permissions') {
+        if (mode === undefined) return
+        await api().chmod(id, path, mode)
+      }
       else if (kind === 'recursive') await api().removeTree(id, path)
       else if (kind === 'delete' && entry) await api().removeFile(id, path, entry.kind === 'directory')
       setAction(undefined)
@@ -180,7 +185,7 @@ export function Files({ id, cwd, onProblem, onEdit }: { id: string; cwd?: string
           if (!expanded && !Object.hasOwn(tree, path)) void branch(path)
         }}>{expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}</button>
         <button className="tree-label" title={path} aria-current={path === current ? 'true' : undefined} onClick={() => void enter(path)}>
-          {expanded ? <FolderOpen size={14} /> : <Folder size={14} />}<span>{label}</span>
+          <SystemFileIcon name={label} kind="directory" opened={expanded} /><span>{label}</span>
         </button>
       </div>
       {depth < 24 && expanded && tree[path]?.map(child => treeNode(join(path, child), child, depth + 1))}
@@ -227,7 +232,7 @@ export function Files({ id, cwd, onProblem, onEdit }: { id: string; cwd?: string
             if (event.key === 'Enter') { event.preventDefault(); openItem(entry, join(current, entry.name)) }
             if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) { event.preventDefault(); void menu(entry) }
           }}>
-          <span className="file-name">{entry.kind === 'directory' ? <Folder size={15} /> : entry.kind === 'link' ? <Cable size={15} /> : <File size={15} />}
+          <span className="file-name"><SystemFileIcon name={entry.name} kind={entry.kind} />
             <span>{entry.name}</span></span>
           <span>{entry.kind === 'file' ? bytes(entry.size) : '—'}</span><span>{typeName(entry)}</span>
           <span>{entry.modified > 0 ? new Date(entry.modified).toLocaleString('zh-CN', { hour12: false }) : '—'}</span>
@@ -240,15 +245,27 @@ export function Files({ id, cwd, onProblem, onEdit }: { id: string; cwd?: string
       <strong>{transfer.status === 'done' ? '完成' : transfer.status === 'error' ? '失败' : transfer.total ? Math.round(100 * transfer.bytes / transfer.total) + '%' : '正在传输…'}</strong>
       {transfer.status === 'running' && <progress max={transfer.total || undefined} value={transfer.total ? transfer.bytes : undefined} />}
     </div>}
-    {action && <Modal title={actionTitles[action.kind]} onClose={() => { if (!busy) setAction(undefined) }}>
+    {uploadTarget && <LocalFiles mode="upload" onClose={() => setUploadTarget(undefined)} onChoose={async paths => {
+      if (await api().upload(id, uploadTarget, paths)) await enter(uploadTarget)
+    }} />}
+    {action && <Modal title={actionTitles[action.kind]} className={action.kind === 'permissions' ? 'permission-dialog' : undefined} onClose={() => { if (!busy) setAction(undefined) }}>
       <form onSubmit={event => { event.preventDefault(); void mutate() }}>
         {deleting ? <p>{action.kind === 'recursive' ? '删除该目录和目录内所有内容？' : '删除此远程项目？'}</p> :
-          <label>{action.kind === 'permissions' ? '八进制权限' : '名称'}<input required value={name} autoFocus
-            pattern={action.kind === 'permissions' ? '[0-7]{3,4}' : undefined} placeholder={action.kind === 'permissions' ? '例如 755' : undefined}
-            onChange={event => setName(event.target.value)} /></label>}
+          action.kind === 'permissions' ? mode === undefined ? <p className="field-error">远端未提供当前权限。请刷新后重试。</p> : <>
+            <p className="permission-name"><SystemFileIcon name={action.entry?.name ?? ''} kind={action.entry?.kind ?? 'file'} />{action.entry?.name}
+              <code>{mode.toString(8).padStart(3, '0')}</code></p>
+            {permissionGroups.map(([group, shift]) => <fieldset className="permission-group" key={group}>
+              <legend>{group}</legend>
+              {permissionBits.map(([label, bit]) => <label key={bit}>
+                <input type="checkbox" checked={!!(mode & bit << shift)} disabled={busy} onChange={event =>
+                  setMode(event.target.checked ? mode | bit << shift : mode & ~(bit << shift))} />{label}
+              </label>)}
+            </fieldset>)}
+          </> : <label>名称<input required value={name} data-initial-focus onChange={event => setName(event.target.value)} /></label>}
         <p className="mono file-target">{action.path}</p>
         <div className="dialog-actions"><button type="button" className="muted-button" disabled={busy} onClick={() => setAction(undefined)}>取消</button>
-          <button type="submit" disabled={busy} className={deleting ? 'danger-button' : 'accent-button'}>{deleting ? '删除' : '确认'}</button></div>
+          <button type="submit" disabled={busy || (action.kind === 'permissions' && mode === undefined)}
+            className={deleting ? 'danger-button' : 'accent-button'}>{deleting ? '删除' : '确认'}</button></div>
       </form>
     </Modal>}
     {external && <Modal title="外部编辑器" onClose={() => void finishExternal(false)}>

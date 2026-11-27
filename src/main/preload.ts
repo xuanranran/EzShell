@@ -6,6 +6,20 @@ const api: DesktopApi = {
   workspace: () => invoke('workspace'),
   saveHost: (...args) => invoke('saveHost', ...args),
   removeHost: id => invoke('removeHost', id),
+  hasHostSecret: id => invoke('hasHostSecret', id),
+  onHostTrust: listener => {
+    const callback = (_: unknown, request: Parameters<typeof listener>[0]) => listener(request)
+    ipcRenderer.on('workbench:hostTrust', callback)
+    return () => { ipcRenderer.removeListener('workbench:hostTrust', callback) }
+  },
+  onHostTrustClosed: listener => {
+    const callback = (_: unknown, id: string) => listener(id)
+    ipcRenderer.on('workbench:hostTrustClosed', callback)
+    return () => { ipcRenderer.removeListener('workbench:hostTrustClosed', callback) }
+  },
+  answerHostTrust: (...args) => invoke('answerHostTrust', ...args),
+  library: () => invoke('library'),
+  changeLibrary: input => invoke('changeLibrary', input),
   keyFile: () => invoke('keyFile'),
   resources: () => invoke('resources'),
   localShells: () => invoke('localShells'),
@@ -20,7 +34,7 @@ const api: DesktopApi = {
   recordCommand: command => invoke('recordCommand', command),
   findFinalShell: () => invoke('findFinalShell'),
   importWorkspace: (...args) => invoke('importWorkspace', ...args),
-  exportWorkspace: () => invoke('exportWorkspace'),
+  exportWorkspace: item => invoke('exportWorkspace', item),
   openVendor: () => invoke('openVendor'),
   finalShellPull: credentials => invoke('finalShellPull', credentials),
   termiusView: () => invoke('termiusView'),
@@ -75,6 +89,14 @@ const api: DesktopApi = {
   finishExternal: (...args) => invoke('finishExternal', ...args),
   upload: (...args) => invoke('upload', ...args),
   download: (...args) => invoke('download', ...args),
+  localPlaces: () => invoke('localPlaces'),
+  localDirectory: target => invoke('localDirectory', target),
+  fileTypeIcon: type => invoke('fileTypeIcon', type),
+  revealLocal: target => invoke('revealLocal', target),
+  downloadFolder: () => invoke('downloadFolder'),
+  setDownloadFolder: target => invoke('setDownloadFolder', target),
+  traceHost: host => invoke('traceHost', host),
+  measureDownload: id => invoke('measureDownload', id),
   stats: id => invoke('stats', id),
   processes: id => invoke('processes', id),
   processDetails: (...args) => invoke('processDetails', ...args),

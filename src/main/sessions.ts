@@ -11,6 +11,7 @@ import type { Diagnostic, DiagnosticSection, Directory, FileEdit, Forward, Host,
 import { checksum, Store } from './store'
 import { readPrivateKey } from './keys'
 import { localProgram } from './local-shells'
+import { publishDownload } from './desktop-files'
 import { proxySocket } from './proxy'
 import { diagnosticReport, measureHost, readProcessDetails, readProcesses, traceRoute, type HostSamplingState } from './diagnostics'
 
@@ -225,7 +226,7 @@ export class Sessions {
     const { session, client } = this.ssh(id)
     session.sftp ??= new Promise<SFTPWrapper>((resolve, reject) => {
       client.sftp((error, sftp) => {
-        if (error) return reject(error)
+        if (error) return reject(new Error('无法启动 SFTP 子系统。请确认远端支持 SFTP。', { cause: error }))
         sftp.on('close', () => { session.sftp = undefined })
         sftp.on('error', () => { session.sftp = undefined })
         resolve(sftp)
@@ -351,7 +352,7 @@ export class Sessions {
     const target = path.posix.normalize(remote).replace(/\/+$/, '')
     if (!target.startsWith('/') || target === '/') throw new Error('请选择远程文件或目录。')
     const { session, client } = this.ssh(id)
-    const transfer: Transfer = { id: randomUUID(), name: path.basename(local), status: 'running', bytes: 0, total: 0 }
+    const transfer: Transfer = { id: randomUUID(), sessionId: id, direction: 'download', name: path.basename(local), status: 'running', bytes: 0, total: 0 }
     const temp = local + '.shell-workbench-' + transfer.id
     this.progress({ ...transfer })
     let channel: ClientChannel | undefined
@@ -362,7 +363,8 @@ export class Sessions {
       const [, code] = await Promise.all([pipeline(channel, createWriteStream(temp, { flags: 'wx' }), { signal: session.abort.signal }), opened.exited])
       if (code !== 0) throw new Error('远端打包失败。请检查 tar 和文件读取权限。')
       transfer.bytes = transfer.total = (await stat(temp)).size
-      await rename(temp, local)
+      transfer.destination = await publishDownload(temp, local)
+      transfer.name = path.basename(transfer.destination)
       transfer.status = 'done'
     } catch (error) {
       transfer.status = 'error'
@@ -387,7 +389,8 @@ export class Sessions {
 
   async transfer(id: string, local: string, remote: string, uploading: boolean) {
     const sftp = await this.sftp(id)
-    const transfer: Transfer = { id: randomUUID(), name: path.basename(local), status: 'running', bytes: 0, total: 0 }
+    const transfer: Transfer = { id: randomUUID(), sessionId: id, direction: uploading ? 'upload' : 'download',
+      name: path.basename(local), status: 'running', bytes: 0, total: 0 }
     this.progress({ ...transfer })
     let last = 0
     const step = (bytes: number, _chunk: number, total: number) => {
@@ -406,7 +409,8 @@ export class Sessions {
         }
       } else {
         await sftpVoid(done => sftp.fastGet(remote, temporary, { step }, done))
-        await rename(temporary, local)
+        transfer.destination = await publishDownload(temporary, local)
+        transfer.name = path.basename(transfer.destination)
       }
       transfer.status = 'done'
     } catch (error) {
@@ -417,6 +421,29 @@ export class Sessions {
       if (!uploading) await rm(temporary, { force: true }).catch(() => {})
       this.progress({ ...transfer })
     }
+  }
+
+  async measureDownload(id: string) {
+    const { session, client } = this.ssh(id)
+    const size = 4 * 1024 * 1024
+    const signal = AbortSignal.any([session.abort.signal, AbortSignal.timeout(18000)])
+    return new Promise<{ bytes: number; milliseconds: number }>((resolve, reject) => {
+      let channel: ClientChannel | undefined
+      const start = performance.now()
+      const abort = () => { channel?.close(); reject(new Error('SSH 下载测速超时或会话已关闭。')) }
+      signal.addEventListener('abort', abort, { once: true })
+      void remoteCommand(client, 'exec dd if=/dev/urandom bs=65536 count=64 2>/dev/null').then(async opened => {
+        channel = opened.channel
+        if (signal.aborted) { channel.close(); return }
+        let bytes = 0
+        for await (const chunk of channel) {
+          bytes += (chunk as Buffer).length
+          if (bytes > size) throw new Error('测速响应超出预期大小。')
+        }
+        if (await opened.exited !== 0 || bytes !== size) throw new Error('远端未能完成 SSH 下载测速。')
+        resolve({ bytes, milliseconds: Math.max(1, performance.now() - start) })
+      }).catch(reject).finally(() => { signal.removeEventListener('abort', abort); channel?.close() })
+    })
   }
 
   async stats(id: string): Promise<HostStats> {

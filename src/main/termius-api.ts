@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { release } from 'node:os'
 import { io, type Socket } from 'socket.io-client'
 import { z } from 'zod'
-import { decryptTermius, encryptTermius, legacyTermius, sealTermius, termiusLibrary, type TermiusLibrary } from './termius-crypto'
+import { decryptTermius, encryptTermius, legacyTermius, legacyTermiusKeys, sealTermius, termiusLibrary, type TermiusLibrary } from './termius-crypto'
 import { readPersonalKeyRecord } from './termius-key-record'
 
 const origin = 'https://api.termius.com'
@@ -35,10 +35,18 @@ const loginReply = z.object({
 
 export type TermiusLogin = { email: string; password: string; otp?: string; initialize?: boolean }
 export type WireObject = Record<string, unknown>
+const exactBase64 = (size: number) => z.string().max(100).refine(value => /^[\w+/]+={0,2}$/.test(value) && Buffer.from(value, 'base64').length === size)
+export const termiusResumeSchema = z.object({
+  version: z.literal(1), accountId: z.string().min(1).max(128), email: z.email(), schema: z.enum(['v3', 'v5']),
+  token: tokenSchema, websocket: z.boolean(), legacy: z.tuple([exactBase64(32), exactBase64(32), exactBase64(8), exactBase64(8)]),
+  personal: exactBase64(32).optional(),
+}).refine(value => value.schema === 'v3' || !!value.personal)
+export type TermiusResume = z.infer<typeof termiusResumeSchema>
 export type TermiusConnection = {
   accountId: string
   email: string
   schema: 'v3' | 'v5'
+  resume?: TermiusResume
   pull(since?: string): Promise<WireObject>
   push(data: WireObject): Promise<WireObject>
   encrypt(text: string, legacy?: boolean): string
@@ -64,6 +72,7 @@ class LoginError extends Error {
 class TermiusHttpError extends Error {
   constructor(readonly status: number) { super('Termius 服务请求失败（HTTP ' + status + '）。') }
 }
+export const termiusSessionRejected = (error: unknown) => error instanceof TermiusHttpError && [401, 403].includes(error.status)
 
 function normalizeKeys(input: unknown): unknown {
   if (Array.isArray(input)) return input.map(normalizeKeys)
@@ -269,7 +278,7 @@ export async function openTermius(credentials: TermiusLogin, deviceId: string): 
   const hmacSalt = Buffer.from(reply.credentials.hmac_salt, 'base64')
   if (salt.length !== 8 || hmacSalt.length !== 8) throw new Error('Termius 返回了未知的 Vault 盐值长度。')
   const legacy = legacyTermius(credentials.password, salt, hmacSalt)
-  let personal: ReturnType<TermiusLibrary['crypto']['systems']['FromEncryptionKey']> | undefined
+  let personal: string | undefined
   if (schema === 'v5') {
     const system = library.crypto.systems.FromPassword(Buffer.from(credentials.password), Buffer.concat([salt, hmacSalt]))
     const key = await personalKeySet(library, credentials, token, controller.signal, system, reply.credentials.personal_keyset ?? undefined)
@@ -277,18 +286,30 @@ export async function openTermius(credentials: TermiusLogin, deviceId: string): 
     try {
       const pair = library.crypto.systems.FromKeyPair({ publicKey: Buffer.from(key.public_key, 'base64'), privateKey })
       const personalKey = decryptTermius(pair, key.encrypted_personal_key)
-      try { personal = library.crypto.systems.FromEncryptionKey(personalKey) }
+      try { personal = personalKey.toString('base64') }
       finally { personalKey.fill(0) }
     } finally { privateKey.fill(0) }
   }
+  return resumeTermius(termiusResumeSchema.parse({ version: 1, accountId: String(account.user_id), email: credentials.email, schema,
+    token, websocket: !!account.authorized_features?.websocket_sync, legacy: legacy.material, personal }))
+}
+
+export function resumeTermius(resume: TermiusResume): TermiusConnection {
+  const { token, accountId, email, schema, websocket } = resume
+  const controller = new AbortController()
+  const [key, hmacKey, salt, hmacSalt] = resume.legacy.map(value => Buffer.from(value, 'base64'))
+  const legacy = legacyTermiusKeys(key, hmacKey, salt, hmacSalt)
+  const personalKey = resume.personal ? Buffer.from(resume.personal, 'base64') : undefined
+  const personal = personalKey ? termiusLibrary().crypto.systems.FromEncryptionKey(personalKey) : undefined
+  personalKey?.fill(0)
   return {
-    accountId: String(account.user_id), email: credentials.email, schema,
+    accountId, email, schema, resume,
     pull: async since => jsonRecord.parse(await request(syncPath + (since ? '?last_synced__gte=' + encodeURIComponent(since) : ''), controller.signal, token)),
-    push: async data => account.authorized_features?.websocket_sync
+    push: async data => websocket
       ? pushWebSocket(token, data, controller.signal)
       : jsonRecord.parse(await request(syncPath, controller.signal, token, data)),
     encrypt: (text, old = schema === 'v3') => old ? legacy.encrypt(text) : encryptTermius(personal!, text),
     decrypt: (text, old = schema === 'v3') => old ? legacy.decrypt(text) : decryptTermius(personal!, text).toString('utf8'),
-    close: () => controller.abort(),
+    close: () => { controller.abort(); key.fill(0); hmacKey.fill(0) },
   }
 }

@@ -2,10 +2,14 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, realpath, rename, rm, writeFile, readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { z } from 'zod'
-import { type Host, type HostInput, type ImportSource, type KeyProfile, type ProxyInput, type ProxyProfile, type QuickInput, type Resources, type Workspace, hostSchema, quickSchema } from '../shared/api'
+import { type Host, type HostInput, type ImportSource, type KeyProfile, type LibraryChange, type LibraryItem, type LibraryView, type ProxyInput, type ProxyProfile, type QuickInput, type Resources, type Workspace, hostSchema, quickSchema } from '../shared/api'
 
-type State = Workspace & Resources & { fingerprints: Record<string, string>; hostPublicKeys: Record<string, string>; secrets: Record<string, string>; proxySecrets: Record<string, string> }
-const fresh = (): State => ({ hosts: [], commands: [], history: [], keys: [], proxies: [], fingerprints: {}, hostPublicKeys: {}, secrets: {}, proxySecrets: {} })
+type Removed = { id: string; name: string; hosts: Host[]; groups: string[] }
+type State = Workspace & Resources & { fingerprints: Record<string, string>; hostPublicKeys: Record<string, string>; secrets: Record<string, string>; proxySecrets: Record<string, string>; groups: string[]; trash: Removed[]; downloadFolder?: string }
+const fresh = (): State => ({ hosts: [], commands: [], history: [], keys: [], proxies: [], fingerprints: {}, hostPublicKeys: {}, secrets: {}, proxySecrets: {}, groups: [], trash: [] })
+const nested = (group: string, root: string) => group === root || group.startsWith(root + ' / ')
+const childGroup = (parent: string, name: string) => hostSchema.shape.group.parse([parent, name].filter(Boolean).join(' / '))
+const libraryView = (state: State): LibraryView => ({ groups: state.groups, trash: state.trash.map(({ id, name, hosts }) => ({ id, name, count: hosts.length })) })
 const backupSchema = z.object({
   format: z.literal('shell-workbench'),
   version: z.literal(1),
@@ -38,6 +42,26 @@ export class Store {
   get resources(): Resources {
     const { keys, proxies } = this.state
     return { keys, proxies }
+  }
+
+  get library() { return libraryView(this.state) }
+  get downloadFolder() { return this.state.downloadFolder }
+  setDownloadFolder(folder?: string) { return this.update(next => { next.downloadFolder = folder }) }
+
+  exportConnections(item?: LibraryItem): Workspace {
+    if (!item) return this.workspace
+    const hosts = item.kind === 'host' ? [this.host(item.id)] : this.state.hosts.filter(host => !item.group || nested(host.group, item.group))
+    return { hosts, commands: [], history: [] }
+  }
+
+  rememberHostSecret(expected: Host, previous: string | undefined, secret: string) {
+    return this.update(next => {
+      const host = next.hosts.find(item => item.id === expected.id)
+      if (!host || host.auth !== expected.auth || host.host !== expected.host || host.port !== expected.port ||
+        host.username !== expected.username || host.keyPath !== expected.keyPath || host.keyId !== expected.keyId ||
+        next.secrets[host.id] !== previous) throw new Error('连接凭据已经更新，请在编辑连接中检查。')
+      next.secrets[host.id] = secret
+    })
   }
 
   key(id: string) {
@@ -94,7 +118,14 @@ export class Store {
     return host
   }
 
-  secret(id: string) { return this.state.secrets[id] }
+  secret(id: string) { return this.state.hosts.some(host => host.id === id) ? this.state.secrets[id] : undefined }
+
+  missingFinalShellCredentials(inputs: HostInput[]) {
+    const endpoint = (host: HostInput) => JSON.stringify([host.host.toLowerCase(), host.port, host.username, host.name])
+    const configured = new Set(this.state.hosts.filter(host => this.state.secrets[host.id] || host.auth === 'agent' ||
+      (host.auth === 'key' && (host.keyId || host.keyPath))).map(endpoint))
+    return new Set(inputs.map(endpoint).filter(key => !configured.has(key))).size
+  }
   fingerprint(endpoint: string) { return this.state.fingerprints[endpoint] }
   hostPublicKey(endpoint: string) { return this.state.hostPublicKeys[endpoint] }
   hostKeyEndpoints() { return Object.keys(this.state.hostPublicKeys) }
@@ -131,10 +162,77 @@ export class Store {
   }
 
   removeHost(id: string) {
+    return this.changeLibrary({ action: 'delete', item: { kind: 'host', id } }).then(() => undefined)
+  }
+
+  changeLibrary(change: LibraryChange) {
     return this.update(next => {
-      next.hosts = next.hosts.filter(host => host.id !== id)
-        .map(host => host.jumpId === id ? { ...host, jumpId: undefined } : host)
-      delete next.secrets[id]
+      const groups = () => [...new Set([...next.groups, ...next.hosts.map(host => host.group)])]
+      if (change.action === 'folder') {
+        const group = childGroup(change.parent, change.name)
+        if (groups().some(existing => nested(existing, group))) throw new Error('此文件夹已经存在。')
+        next.groups.push(group)
+      } else if (change.action === 'restore') {
+        const entry = next.trash.find(entry => entry.id === change.id)
+        if (!entry) throw new Error('找不到该已删除项目。')
+        if (entry.hosts.some(host => next.hosts.some(active => active.id === host.id))) throw new Error('存在相同的连接，无法恢复。')
+        const available = new Set([...next.hosts, ...entry.hosts].map(host => host.id))
+        for (const host of entry.hosts) {
+          const keyId = next.keys.some(key => key.id === host.keyId) ? host.keyId : undefined
+          const proxyId = next.proxies.some(proxy => proxy.id === host.proxyId) ? host.proxyId : undefined
+          if (host.keyId && !keyId) delete next.secrets[host.id]
+          next.hosts.push({ ...host, keyId, proxyId, jumpId: host.jumpId && available.has(host.jumpId) ? host.jumpId : undefined })
+        }
+        next.groups = [...new Set([...next.groups, ...entry.groups])]
+        next.trash = next.trash.filter(item => item.id !== entry.id)
+      } else {
+        const { item } = change
+        const folder = item.kind === 'folder' ? item.group : undefined
+        if (folder === '') throw new Error('请选择默认目录内的项目。')
+        const hosts = item.kind === 'host' ? next.hosts.filter(host => host.id === item.id) : next.hosts.filter(host => nested(host.group, item.group))
+        const folders = folder ? next.groups.filter(group => nested(group, folder)) : []
+        if (!hosts.length && !folders.length) throw new Error('找不到该连接或文件夹。')
+        const ids = new Set(hosts.map(host => host.id))
+        const label = folder?.split(' / ').at(-1) ?? hosts[0].name
+        if (change.action === 'delete') {
+          next.trash.unshift({ id: randomUUID(), name: label, hosts, groups: folders })
+          next.hosts = next.hosts.filter(host => !ids.has(host.id)).map(host => host.jumpId && ids.has(host.jumpId) ? { ...host, jumpId: undefined } : host)
+          next.groups = next.groups.filter(group => !folders.includes(group))
+        } else if (folder) {
+          const sourceParent = folder.split(' / ').slice(0, -1).join(' / ')
+          const parent = change.action === 'paste' ? change.parent : sourceParent
+          const move = change.action === 'rename' || change.move
+          let target = childGroup(parent, change.action === 'rename' ? change.name : label)
+          if (move && target === folder) return libraryView(next)
+          if (nested(parent, folder)) throw new Error('请选择该文件夹之外的目录。')
+          if (change.action === 'paste' && !move && groups().some(group => nested(group, target))) {
+            target = childGroup(parent, label + ' ' + randomUUID().slice(0, 6))
+          }
+          if (groups().some(group => nested(group, target))) throw new Error('目标文件夹已经存在。')
+          const destination = (group: string) => hostSchema.shape.group.parse(target + group.slice(folder.length))
+          const moved = folders.map(destination)
+          next.groups = [...new Set([...(move ? next.groups.filter(group => !folders.includes(group)) : next.groups), target, ...moved])]
+          const replacements = new Map(hosts.map(host => [host.id, move ? host.id : randomUUID()]))
+          if (move) next.hosts = next.hosts.map(host => ids.has(host.id) ? { ...host, group: destination(host.group) } : host)
+          else for (const host of hosts) {
+            const id = replacements.get(host.id)!
+            next.hosts.push({ ...host, id, group: destination(host.group), jumpId: host.jumpId ? replacements.get(host.jumpId) ?? host.jumpId : undefined })
+            if (next.secrets[host.id]) next.secrets[id] = next.secrets[host.id]
+          }
+        } else {
+          const [host] = hosts
+          if (change.action === 'rename') {
+            next.hosts = next.hosts.map(entry => entry.id === host.id ? { ...entry, name: change.name } : entry)
+          } else if (change.move) {
+            next.hosts = next.hosts.map(entry => entry.id === host.id ? { ...entry, group: change.parent } : entry)
+          } else {
+            const id = randomUUID()
+            next.hosts.push({ ...host, id, group: change.parent })
+            if (next.secrets[host.id]) next.secrets[id] = next.secrets[host.id]
+          }
+        }
+      }
+      return libraryView(next)
     })
   }
 
@@ -228,7 +326,7 @@ export async function readBackup(file: string) {
 }
 
 export function finalShellProfile(value: Record<string, unknown>, group: string) {
-  if (!value.host || value.conection_type === 2 || value.conection_type === 3) return undefined
+  if (!value.host || value.conection_type === 2 || value.conection_type === 3 || Number(value.delete_time) > 0) return undefined
   const parsed = hostSchema.safeParse({
     name: value.name || value.host, host: value.host, port: Number(value.port || 22),
     username: value.user_name, group: (group || 'FinalShell').slice(0, 160), auth: value.secret_key_id ? 'key' : 'password',
