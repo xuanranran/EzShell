@@ -2,7 +2,6 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, safeStorage, shell, typ
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { z } from 'zod'
 import { diagnosticSchema, fileKindSchema, finalShellCredentials, hostSchema, localShellSchema, proxySchema, quickSchema, secretSchema, termiusCredentials, termiusHostInput, type Secret } from '../shared/api'
 import { fileMenu, processMenu, RemoteFileTools, terminalMenu } from './remote-file-tools'
@@ -13,9 +12,10 @@ import { availableShells } from './local-shells'
 import { Sessions } from './sessions'
 import { detectFinalShell, readBackup, readFinalShell, Store, writeAtomic } from './store'
 import { TermiusVault, type CloudKey } from './termius-vault'
+import { rendererSource } from './renderer-source'
 
 const rendererPath = path.join(__dirname, '../renderer/index.html')
-const rendererUrl = pathToFileURL(rendererPath).href
+const isRendererUrl = rendererSource(rendererPath)
 const uuid = z.string().uuid()
 const localPort = z.number().int().min(0).max(65535)
 const remotePort = localPort.min(1)
@@ -121,7 +121,7 @@ async function start() {
   const remoteFiles = new RemoteFileTools(window, connections, path.join(app.getPath('userData'), 'external-editor.json'), app.getPath('temp'))
   window.once('closed', () => { void remoteFiles.dispose() })
   const isRenderer = (event: IpcMainInvokeEvent | IpcMainEvent) =>
-    event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame && event.senderFrame.url === rendererUrl
+    event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame && isRendererUrl(event.senderFrame.url)
   const handle = <T extends z.ZodTuple, R>(name: string, schema: T, action: (...args: z.output<T>) => R) => {
     ipcMain.handle('workbench:' + name, (event, ...args: unknown[]) => {
       if (!isRenderer(event)) throw new Error('不受信任的请求来源。')

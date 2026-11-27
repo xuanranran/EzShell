@@ -3,6 +3,7 @@ import { release } from 'node:os'
 import { io, type Socket } from 'socket.io-client'
 import { z } from 'zod'
 import { decryptTermius, encryptTermius, legacyTermius, sealTermius, termiusLibrary, type TermiusLibrary } from './termius-crypto'
+import { readPersonalKeyRecord } from './termius-key-record'
 
 const origin = 'https://api.termius.com'
 const version = '10.4.1'
@@ -16,13 +17,12 @@ const challengeSchema = z.object({
   salt: base64,
   public_data: z.string().min(1).max(4096),
 })
-const keyset = z.object({ public_key: base64, encrypted_private_key: base64, encrypted_personal_key: base64 })
 const loginReply = z.object({
   credentials: z.object({
     token: z.string().min(1).max(32768),
     salt: base64,
     hmac_salt: base64,
-    personal_keyset: keyset.nullish().catch(undefined),
+    personal_keyset: z.unknown().optional(),
   }),
   bulk_account: z.object({
     account: z.object({
@@ -155,23 +155,22 @@ async function request(path: string, signal: AbortSignal, token?: string, body?:
     if (response.status === 429) throw new LoginError(4)
     throw new TermiusHttpError(response.status)
   }
+  if (response.status === 204 || response.status === 205) return null
   return response.json()
 }
 
 async function personalKeySet(library: TermiusLibrary, credentials: TermiusLogin, token: string, signal: AbortSignal,
-  passwordKey: ReturnType<TermiusLibrary['crypto']['systems']['FromPassword']>, earlier?: z.infer<typeof keyset>) {
-  if (earlier) return earlier
-  const read = () => request(personalKeysPath, signal, token).catch(error => {
+  passwordKey: ReturnType<TermiusLibrary['crypto']['systems']['FromPassword']>, earlier: unknown) {
+  const inline = readPersonalKeyRecord(normalizeKeys(earlier))
+  if (inline.status === 'ready') return inline.key
+  const read = () => request(personalKeysPath, signal, token).then(normalizeKeys).then(record => readPersonalKeyRecord(record)).catch(error => {
     if (error instanceof TermiusHttpError && error.status === 404) return null
     throw error
   })
-  const downloaded = normalizeKeys(await read())
-  const existing = keyset.safeParse(downloaded)
-  if (existing.success) return existing.data
-  const meta = jsonRecord.safeParse(downloaded)
-  if (downloaded !== null && (!meta.success || ['id', 'public_key', 'encrypted_private_key', 'encrypted_personal_key'].some(field => meta.data[field] != null && meta.data[field] !== '') ||
-    Object.values(meta.data).some(value => value !== null && typeof value === 'object'))) {
-    throw new Error('Termius 返回了已有密钥记录，但格式无法识别。请保留原始 Vault。')
+  const existing = await read()
+  if (existing?.status === 'ready') return existing.key
+  if (existing?.status === 'unrecognized' || inline.status === 'unrecognized') {
+    throw new Error('Termius 返回的个人 Vault 密钥不完整或格式无法识别。')
   }
   if (!credentials.initialize) throw new Error('Termius 个人 Vault 缺少加密密钥。可初始化个人 Vault 后继续。')
   const sync = jsonRecord.parse(await request(syncPath, signal, token))
@@ -189,12 +188,14 @@ async function personalKeySet(library: TermiusLibrary, credentials: TermiusLogin
       encrypted_personal_key: sealTermius(library.crypto.systems.FromKeyPair(pair), secret),
     }
     try {
-      const result = keyset.safeParse(normalizeKeys(await request(personalKeysPath, signal, token, payload)))
-      if (result.success) return result.data
+      const result = readPersonalKeyRecord(normalizeKeys(await request(personalKeysPath, signal, token, payload)))
+      if (result.status === 'ready') return result.key
     } catch (error) {
       if (!(error instanceof TermiusHttpError) || ![400, 409].includes(error.status)) throw error
     }
-    return keyset.parse(normalizeKeys(await read()))
+    const saved = await read()
+    if (saved?.status !== 'ready') throw new Error('Termius 服务端没有返回完整的个人 Vault 密钥。')
+    return saved.key
   } finally {
     pair.privateKey.fill(0)
     secret.fill(0)

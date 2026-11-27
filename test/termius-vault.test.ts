@@ -4,7 +4,18 @@ import test from 'node:test'
 import { utils } from 'ssh2'
 import type { TermiusConnection, WireObject } from '../src/main/termius-api'
 import { legacyTermius } from '../src/main/termius-crypto'
+import { readPersonalKeyRecord } from '../src/main/termius-key-record'
 import { TermiusVault } from '../src/main/termius-vault'
+
+test('reads an existing wrapped Termius keyset without confusing it with an empty Vault', () => {
+  const key = { public_key: 'AQID+g==', encrypted_private_key: 'CwwN/g==', encrypted_personal_key: 'FRYX' }
+  const wrapped = { data: { objects: [{ ...key, public_key: 'AQID-g\n', encrypted_private_key: ' CwwN_g== ' }] } }
+  assert.deepEqual(readPersonalKeyRecord(wrapped), { status: 'ready', key })
+  assert.deepEqual(readPersonalKeyRecord({ objects: [] }), { status: 'missing' })
+  assert.deepEqual(readPersonalKeyRecord({ id: 12, public_key: key.public_key }), { status: 'unrecognized' })
+  assert.deepEqual(readPersonalKeyRecord({ id: null, public_key: null, unknown: { object: {} } }), { status: 'unrecognized' })
+  assert.deepEqual(readPersonalKeyRecord({ objects: [key, key] }), { status: 'unrecognized' })
+})
 
 test('legacy Termius encryption authenticates its ciphertext', () => {
   const crypto = legacyTermius('fixture-only', randomBytes(8), randomBytes(8))
