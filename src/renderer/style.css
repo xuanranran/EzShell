@@ -93,7 +93,14 @@ h1, h2, p { margin: 0 }
 .session-tab.current::before { position: absolute; content: ""; inset: 0 0 auto; height: 2px; background: var(--accent) }
 .session-tab [role=tab] { align-self: stretch; display: flex; align-items: center; justify-content: flex-start; gap: 7px; padding: 0 9px; min-width: 0; overflow: hidden; white-space: nowrap; flex: 1; text-align: left }
 .session-tab .icon-button { margin-right: 4px; width: 25px; height: 24px }
+.session-tab { flex: 0 0 auto }
+.tab-number { color: var(--muted); font: 11px var(--mono) }
+.tab-label { overflow: hidden; text-overflow: ellipsis }
 .terminal-area { flex: 1; min-height: 0; position: relative; overflow: hidden; display: grid; background: var(--base) }
+.diagnostic-page:not([hidden]) { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr) }
+.terminal-area > .system-view, .diagnostic-page { min-height: 0; min-width: 0 }
+.dock-handle[hidden], .tool-dock[hidden] { display: none }
+.diagnostic-closed { margin: 16px; color: var(--muted) }
 .tool-dock { flex: 0 0 auto; min-height: 120px; min-width: 0; }
 .dock-handle { height: 7px; flex: 0 0 7px; display: grid; place-items: center; cursor: ns-resize; touch-action: none; background: #131313; border-top: 1px solid var(--line) }
 .dock-handle span { width: 32px; height: 2px; border-radius: 5px; background: #626262 }
@@ -133,10 +140,14 @@ h1, h2, p { margin: 0 }
 .monitor-table th:first-child { width: 58px }
 .monitor-table th:nth-child(2) { width: 43px }
 .monitor-table td:nth-child(-n+2) { font-variant-numeric: tabular-nums }
+.process-summary th:has(button) { padding: 0 }
+.process-summary th button { position: relative; z-index: 2; display: block; width: 100%; padding: 4px 5px; text-align: left; border-radius: 0 }
+.process-summary th button:hover { background: #332820 }
+.process-summary th button[aria-pressed=true] { color: var(--accent); background: #3b2a20; box-shadow: inset 0 -2px var(--accent) }
 .mount-table th:first-child { width: 43% }
 .mount-table th:nth-child(2), .mount-table td:last-child { width: 57%; text-align: right; font-size: 10px }
 .rate-values { display: flex; align-items: center; gap: 8px; font-size: 10px; color: #ffba91 }
-.rate-values span { display: inline-flex; align-items: center; gap: 2px }
+.rate-values span { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap }
 .rate-values span:last-child { color: #9ccbb0 }
 .monitor-chart { height: 52px; display: grid; grid-template-columns: 43px minmax(0, 1fr); gap: 3px; margin: 2px 4px }
 .monitor-axis { display: flex; flex-direction: column; justify-content: space-between; white-space: nowrap; color: var(--muted); font-size: 9px; font-variant-numeric: tabular-nums }
@@ -174,7 +185,71 @@ h1, h2, p { margin: 0 }
 .process-grid th button { padding: 0; width: 100%; text-align: left }
 .process-grid th, .trace-grid th { background: var(--surface) }
 .process-grid tr:nth-child(even), .trace-grid tr:nth-child(even) { background: #181818 }
+.process-view { display: flex; flex-direction: column; min-height: 0 }
+.process-view > header { flex: 0 0 auto }
+.process-grid { flex: 1; min-height: 84px }
+.process-grid thead { position: sticky; top: 0; z-index: 1 }
+.process-grid tbody tr { cursor: pointer }
+.process-grid tbody tr:hover { background: #272322 }
+.process-grid tbody tr[aria-selected=true] { background: #493025 }
+.process-grid tbody tr:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px }
 .process-args { margin-left: 6px; color: var(--muted) }
+.process-details { display: flex; flex-direction: column; min-height: 96px; flex: 0 0 34%; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; background: var(--sidebar) }
+.process-detail-tabs { display: flex; flex-shrink: 0; overflow-x: auto; scrollbar-width: thin; background: var(--chrome); border-bottom: 1px solid var(--line) }
+.process-detail-tab { display: flex; flex-shrink: 0; border-right: 1px solid var(--line) }
+.process-detail-tab [role=tab] { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 4px 8px; border-radius: 0 }
+.process-detail-tab:has([aria-selected=true]) { box-shadow: inset 0 -2px var(--accent); background: var(--surface) }
+.process-detail-tab .icon-button { width: 26px; height: 30px }
+.process-detail-body { display: grid; grid-template-columns: minmax(0, 3fr) minmax(170px, 2fr); flex: 1; min-height: 0 }
+.process-detail-body > div { overflow: auto; min-width: 0; padding: 8px 10px }
+.process-detail-body dl { margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 8px }
+.process-detail-body dl div { display: grid; grid-template-columns: 57px minmax(0, 1fr); align-items: baseline; gap: 5px }
+.process-detail-body dl div:nth-child(n+6) { grid-column: 1 / -1 }
+.process-detail-body dt { color: var(--muted) }
+.process-detail-body dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere }
+.process-environment { border-left: 1px solid var(--line) }
+.process-environment header { display: flex; justify-content: space-between; align-items: center; gap: 4px; min-height: 28px }
+.process-environment table { width: 100%; border-collapse: collapse; table-layout: fixed; text-align: left }
+.process-environment td, .process-environment th { padding: 4px; border-bottom: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere }
+.process-environment th { color: var(--muted) }
+
+.quick-connect { align-self: start; width: min(620px, calc(100% - 32px)); max-height: calc(100% - 24px); margin: clamp(16px, 11vh, 90px) auto 0; overflow: auto; border: 1px solid var(--line); border-radius: 9px; background: var(--sidebar) }
+.quick-connect header, .quick-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 12px }
+.quick-connect header { justify-content: space-between; background: var(--chrome); border-bottom: 1px solid var(--line) }
+.quick-connect h2 { margin: 0; font-size: 14px }
+.quick-list { padding: 4px 0 }
+.quick-list > button { width: 100%; display: grid; grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr)); gap: 10px; padding: 7px 12px; text-align: left; border-radius: 0 }
+.quick-list > button:hover { background: var(--surface) }
+.quick-list > button > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted) }
+.quick-list > button > span:first-child { display: flex; align-items: center; gap: 8px; color: var(--text) }
+.quick-list strong { overflow: hidden; text-overflow: ellipsis; font-weight: 550 }
+.quick-list svg { color: var(--accent) }
+.quick-empty { padding: 0 12px }
+.quick-actions { border-top: 1px solid var(--line) }
+
+.connection-manager { max-height: calc(100% - 36px) }
+.manager-toolbar, .manager-footer, .manager-detected { display: flex; align-items: center; flex-wrap: wrap; gap: 7px }
+.manager-toolbar select { width: auto; padding: 6px 8px }
+.manager-search { flex: 1 1 155px; display: flex; align-items: center; gap: 5px; color: var(--muted) }
+.manager-search input { padding: 6px 8px }
+.manager-detected { justify-content: space-between; margin-top: 8px; color: var(--muted) }
+.manager-detected button { color: var(--accent) }
+.manager-list { min-height: min(340px, 33vh); max-height: 54vh; overflow: auto; margin-top: 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--sidebar) }
+.manager-columns { display: grid; grid-template-columns: minmax(145px, 2fr) minmax(100px, 1.35fr) 55px minmax(68px, 1fr) 56px; align-items: center; gap: 5px; min-width: 465px }
+.manager-header { position: sticky; top: 0; z-index: 1; padding: 7px 8px; background: var(--chrome); color: var(--muted); border-bottom: 1px solid var(--line) }
+.manager-folder { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--line); background: #191919 }
+.manager-folder button, .manager-name { display: flex; align-items: center; gap: 6px; padding: 6px 4px; text-align: left }
+.manager-folder button:hover { color: var(--accent) }
+.manager-folder svg, .manager-name svg { color: var(--accent) }
+.manager-vault { margin-right: 5px }
+.manager-row:hover { background: #252222 }
+.manager-row.selected { background: #493025 }
+.manager-row > span, .manager-name span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.manager-row-actions { display: flex; gap: 2px }
+.manager-row-actions button { width: 25px; height: 25px }
+.manager-empty { margin: 8px 16px; color: var(--muted) }
+.manager-footer { justify-content: space-between; padding-top: 10px }
+.modal .manager-footer label { display: flex; gap: 6px; align-items: center }
 .welcome {
   align-self: center; justify-self: center; display: flex; flex-direction: column; align-items: center;
   text-align: center; gap: 10px; width: min(100%, 480px); padding: 0 18px 28px;

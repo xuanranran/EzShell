@@ -142,6 +142,15 @@ export class Store {
     return this.saveFingerprints([{ endpoint, fingerprint, publicKey }])
   }
 
+  replaceFingerprint(endpoint: string, expected: string | undefined, fingerprint: string, publicKey?: string) {
+    return this.update(next => {
+      if (next.fingerprints[endpoint] !== expected) throw new Error('信任记录已更新，请重新连接后再次核对。')
+      next.fingerprints[endpoint] = fingerprint
+      if (publicKey) next.hostPublicKeys[endpoint] = publicKey
+      else delete next.hostPublicKeys[endpoint]
+    })
+  }
+
   saveFingerprints(entries: { endpoint: string; fingerprint: string; publicKey?: string }[]) {
     return this.update(next => {
       for (const { endpoint, fingerprint, publicKey } of entries) {
@@ -170,10 +179,10 @@ export class Store {
     return this.update(next => { next.history = [command, ...next.history.filter(item => item !== command)].slice(0, 500) })
   }
 
-  merge(backup: Backup) {
+  merge(backup: Backup, defaultFolder = false) {
     return this.update(next => {
       const endpoint = ({ host, port, username, group, name }: HostInput) =>
-        JSON.stringify([host.toLowerCase(), port, username, group, name])
+        JSON.stringify([host.toLowerCase(), port, username, defaultFolder ? '' : group, name])
       const existing = new Map(next.hosts.map(item => [endpoint(item), item.id]))
       const ids = new Map<string, string>()
       const added: Host[] = []
@@ -184,7 +193,7 @@ export class Store {
           continue
         }
         const { keyId: _keyId, proxyId: _proxyId, ...profile } = input
-        const host = { ...profile, id: randomUUID() }
+        const host = { ...profile, group: defaultFolder ? '' : profile.group, id: randomUUID() }
         if (input.id) ids.set(input.id, host.id)
         existing.set(endpoint(input), host.id)
         added.push(host)

@@ -25,11 +25,12 @@ test('imports local FinalShell SSH records without storing their credentials', a
   assert.equal(backup.hosts[0].port, 2222)
   assert.ok(!JSON.stringify(backup).includes('sensitive-field-must-not-survive'))
   const store = new Store(path.join(root, 'data.json'))
-  assert.deepEqual(await store.merge(backup), { added: 1, skipped: 0, commandsAdded: 0 })
-  assert.deepEqual(await store.merge(backup), { added: 0, skipped: 1, commandsAdded: 0 })
+  assert.deepEqual(await store.merge(backup, true), { added: 1, skipped: 0, commandsAdded: 0 })
+  assert.deepEqual(await store.merge(backup, true), { added: 0, skipped: 1, commandsAdded: 0 })
   const loaded = new Store(path.join(root, 'data.json'))
   await loaded.load()
   assert.equal(loaded.workspace.hosts.length, 1)
+  assert.equal(loaded.workspace.hosts[0].group, '')
 })
 
 test('writes concurrent updates in order and remaps imported jump hosts', async t => {

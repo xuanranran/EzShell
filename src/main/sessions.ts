@@ -12,7 +12,7 @@ import { checksum, Store } from './store'
 import { readPrivateKey } from './keys'
 import { localProgram } from './local-shells'
 import { proxySocket } from './proxy'
-import { diagnosticReport, measureHost, readProcesses, traceRoute, type HostSamplingState } from './diagnostics'
+import { diagnosticReport, measureHost, readProcessDetails, readProcesses, traceRoute, type HostSamplingState } from './diagnostics'
 
 const maxText = 1024 * 1024
 type ActiveForward = { info: Forward; server: Server; sockets: Set<Socket> }
@@ -23,8 +23,8 @@ type Session = {
   cloud?: CloudSshSource
   clients: Client[]; forwarders: Map<string, ActiveForward>; sftp?: Promise<SFTPWrapper>
 }
-type TrustRequest = { host: Host; fingerprint: string }
-export type CloudSshSource = { host: Host; secret: Secret; privateKey?: string; fingerprints: string[] }
+type TrustRequest = { host: Host; fingerprint: string; previous: string[]; algorithm?: string; cloud: boolean; signal: AbortSignal }
+export type CloudSshSource = { host: Host; secret: Secret; privateKey?: string; fingerprints: string[]; accountId?: string }
 
 export class Sessions {
   private readonly running = new Map<string, Session>()
@@ -101,7 +101,7 @@ export class Sessions {
   private async connect(session: Session, host: Host, override?: Secret, sock?: ClientChannel) {
     const secret = { ...(session.cloud?.secret ?? await this.loadSecret(host.id)), ...override }
     const config: ConnectConfig = {
-      host: host.host, port: host.port, username: host.username, readyTimeout: 20000,
+      host: host.host, port: host.port, username: host.username, readyTimeout: 90000,
       keepaliveInterval: 15000, keepaliveCountMax: 3,
     }
     if (host.auth === 'password') {
@@ -128,22 +128,25 @@ export class Sessions {
     this.requireOpen(session)
     const endpoint = JSON.stringify([host.host.toLowerCase(), host.port])
     const cloud = session.cloud
+    const trustId = cloud ? cloud.accountId && JSON.stringify(['termius', cloud.accountId, host.host.toLowerCase(), host.port]) : endpoint
     let verifyError: string | undefined
     config.hostVerifier = (key: Buffer, done: (trusted: boolean) => void) => {
       const fingerprint = 'SHA256:' + createHash('sha256').update(key).digest('base64').replace(/=+$/, '')
       const keyType = key.length > 4 && key.readUInt32BE(0) < 200 ? key.toString('ascii', 4, 4 + key.readUInt32BE(0)) : ''
       const publicKey = /^[a-z0-9@._+-]+$/i.test(keyType) ? `${keyType} ${key.toString('base64')}` : undefined
       void (async () => {
-        const local = cloud ? undefined : this.store.fingerprint(endpoint)
-        const known = cloud?.fingerprints ?? (local ? [local] : [])
-        if (known.length && !known.includes(fingerprint)) {
-          throw new Error('SSH 主机密钥与此前信任的指纹不同。请先核实服务器身份。')
-        }
-        if (!known.length) {
-          if (!await this.confirm({ host, fingerprint })) throw new Error('你取消了主机指纹验证。')
+        const local = trustId ? this.store.fingerprint(trustId) : undefined
+        const known = local ? [local] : cloud?.fingerprints ?? []
+        if (!known.includes(fingerprint)) {
+          if (!await this.confirm({ host, fingerprint, previous: known, algorithm: publicKey ? keyType : undefined,
+            cloud: !!cloud, signal: session.abort.signal })) {
+            throw new Error(known.length ? 'SSH 主机指纹已变化。核对指纹后可重新连接。' : '你取消了主机指纹验证。')
+          }
           this.requireOpen(session)
+          if (trustId) await this.store.replaceFingerprint(trustId, local, fingerprint, cloud ? undefined : publicKey)
+        } else if (!cloud && publicKey && !this.store.hostPublicKey(endpoint)) {
+          await this.store.saveFingerprint(endpoint, fingerprint, publicKey)
         }
-        if (!cloud && (!local || (publicKey && !this.store.hostPublicKey(endpoint)))) await this.store.saveFingerprint(endpoint, fingerprint, publicKey)
         this.requireOpen(session)
         done(true)
       })().catch(error => {
@@ -395,6 +398,11 @@ export class Sessions {
   processes(id: string) {
     const { session, client } = this.ssh(id)
     return readProcesses(client, session.abort.signal)
+  }
+
+  processDetails(id: string, pid: number, started?: string) {
+    const { session, client } = this.ssh(id)
+    return readProcessDetails(client, session.abort.signal, pid, started)
   }
 
   sshAddress(id: string) { return this.ssh(id).session.host!.host }

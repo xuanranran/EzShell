@@ -83,14 +83,15 @@ export type Forward = { id: string; address: string; port: number; target: strin
 export type Workspace = { hosts: Host[]; commands: QuickCommand[]; history: string[] }
 export type ImportResult = { added: number; skipped: number; name: string }
 export type ImportSource = { path: string; hosts: number; invalid: number }
-export type HostProcess = { pid: number; user: string; name: string; memoryKiB?: number; cpu?: number; command?: string; executable?: string }
+export type HostProcess = { pid: number; started?: string; user: string; name: string; memoryKiB?: number; cpu?: number; command?: string; executable?: string }
+export type ProcessDetails = { executable?: string; cwd?: string; environment?: { name: string; value: string }[]; truncated?: boolean }
 export type MountUsage = { device: string; path: string; availableKiB: number; totalKiB: number; usedKiB: number; percent: number }
 export type InterfaceRate = { name: string; receive: number; transmit: number; receivedBytes: number; sentBytes: number }
 export type MemoryUse = { totalKiB: number; usedKiB: number; availableKiB: number; percent: number }
 export type SystemProfile = { distribution?: string; kernel?: string; release?: string; architecture?: string; hostname?: string;
   cpuModel?: string; cores?: number; frequency?: string; cache?: string; bogomips?: string }
 export type HostStats = { cpu?: number; uptime?: string; memory?: string; memoryPercent?: number; swap?: string; swapPercent?: number; disk?: string; load?: string;
-  responseMs?: number; processes: HostProcess[]; mounts: MountUsage[]; interfaces: InterfaceRate[];
+  responseMs?: number; processes: HostProcess[]; memoryProcesses: HostProcess[]; mounts: MountUsage[]; interfaces: InterfaceRate[];
   system: SystemProfile; cpuBreakdown?: number[]; ram?: MemoryUse; swapSpace?: MemoryUse }
 export const diagnosticSchema = z.enum(['system', 'network', 'routes', 'trace'])
 export type Diagnostic = z.infer<typeof diagnosticSchema>
@@ -158,6 +159,7 @@ export interface DesktopApi {
   download(id: string, path: string): Promise<boolean>
   stats(id: string): Promise<HostStats>
   processes(id: string): Promise<HostProcess[]>
+  processDetails(id: string, pid: number, started?: string): Promise<ProcessDetails>
   copySshAddress(id: string): Promise<void>
   diagnostic(id: string, kind: Diagnostic): Promise<DiagnosticSection[]>
   forwards(id: string): Promise<Forward[]>

@@ -54,7 +54,8 @@ else {
 
 async function start() {
   const finalShellRoots = [app.getPath('home'), app.getPath('appData'), process.env.LOCALAPPDATA, process.env.ProgramFiles,
-    process.env['ProgramFiles(x86)'], process.env.ProgramData, 'C:\\App', 'D:\\App']
+    process.env['ProgramFiles(x86)'], process.env.ProgramData, process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs'),
+    'C:\\App', 'D:\\App']
     .flatMap(root => root ? [path.join(root, 'FinalShell'), path.join(root, '.finalshell')] : [])
   let detectedPaths = new Set<string>()
   let syncing = false
@@ -102,11 +103,14 @@ async function start() {
   const connections = new Sessions(
     store,
     localSecret,
-    async ({ host, fingerprint }) => {
+    async ({ host, fingerprint, previous, algorithm, cloud, signal }) => {
+      const changed = previous.length > 0
+      const target = displayEndpoint([host.host, host.port])
+      const current = `${fingerprint}${algorithm ? ` (${algorithm})` : ''}`
       const confirm = await dialog.showMessageBox(window, {
-        type: 'warning', title: 'SSH 主机指纹', message: `首次连接 ${host.host}:${host.port}`,
-        detail: `请与服务器提供的指纹核对后再信任。\n\n${fingerprint}`,
-        buttons: ['取消', '信任并连接'], defaultId: 0, cancelId: 0, noLink: true,
+        type: 'warning', title: 'SSH 主机指纹', message: changed ? `${target} 的主机指纹已变化` : `首次连接 ${target}`,
+        detail: `请通过可信途径核对服务器指纹。\n\n${changed ? `此前信任的指纹\n${previous.join('\n')}\n\n` : ''}服务器当前提供的指纹\n${current}${cloud ? '\n\n确认后，信任记录保存在本机。' : ''}`,
+        buttons: ['取消', changed ? '更新本机信任并连接' : '信任并连接'], defaultId: 0, cancelId: 0, noLink: true, signal,
       })
       return confirm.response === 1
     },
@@ -279,7 +283,7 @@ async function start() {
     if (!selected) return null
     const imported = isFinalShell ? await readFinalShell(selected) : { backup: await readBackup(selected), invalid: 0 }
     if (isFinalShell && !imported.backup.hosts.length) throw new Error('此目录没有可导入的 FinalShell SSH 连接。')
-    const merged = await store.merge(imported.backup)
+    const merged = await store.merge(imported.backup, isFinalShell)
     return { added: merged.added, skipped: merged.skipped + imported.invalid, name: path.basename(selected) }
   })
   handle('exportWorkspace', empty, async () => {
@@ -313,7 +317,7 @@ async function start() {
       const source = termius.localHost(params.termiusHostId)
       const host = hostSchema.parse({ ...source, id: undefined, auth: source.key ? 'key' : source.password ? 'password' : 'agent' })
       return connections.create(params, { host: { ...host, id: params.id }, privateKey: source.key?.privateKey,
-        secret: { password: source.password, passphrase: source.key?.passphrase }, fingerprints: termius.fingerprintsFor(host.host, host.port) })
+        secret: { password: source.password, passphrase: source.key?.passphrase }, fingerprints: termius.fingerprintsFor(host.host, host.port), accountId: termius.accountId })
     } catch {
       send('session', { id: params.id, kind: 'status', status: 'error', message: 'Termius 连接不可用。请检查 Vault 登录状态和连接资料。' })
     }
@@ -377,6 +381,8 @@ async function start() {
   })
   handle('stats', id, value => connections.stats(value))
   handle('processes', id, value => connections.processes(value))
+  handle('processDetails', z.tuple([uuid, z.number().int().min(1).max(2147483647), z.string().regex(/^\d{1,20}$/).optional()]),
+    (...args) => connections.processDetails(...args))
   handle('copySshAddress', id, value => clipboard.writeText(connections.sshAddress(value)))
   handle('diagnostic', z.tuple([uuid, diagnosticSchema]), (value, kind) => connections.diagnostic(value, kind))
   handle('forwards', id, value => connections.forwards(value))

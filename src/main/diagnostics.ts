@@ -3,7 +3,7 @@ import { isIP } from 'node:net'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import type { Client, ClientChannel } from 'ssh2'
-import type { Diagnostic, DiagnosticSection, HostProcess, HostStats, InterfaceRate, MountUsage } from '../shared/api'
+import type { Diagnostic, DiagnosticSection, HostProcess, HostStats, InterfaceRate, MountUsage, ProcessDetails } from '../shared/api'
 
 const runLocal = promisify(execFile)
 const outputLimit = 512 * 1024
@@ -123,7 +123,7 @@ function parseProcessRows(output: Map<string, string>): HostProcess[] {
     const prior = previous.get(`${id}:${started}`)
     const delta = prior === undefined ? NaN : Number(ticks) - prior
     const cpu = elapsed && delta >= 0 ? Math.round(delta / elapsed * cores * 1000) / 10 : undefined
-    return [{ pid, name, user: user || '—', memoryKiB: /^\d+$/.test(memory) ? Number(memory) : undefined,
+    return [{ pid, started, name, user: user || '—', memoryKiB: /^\d+$/.test(memory) ? Number(memory) : undefined,
       cpu, command: commands.get(pid), executable: paths.get(pid) }]
   })
 }
@@ -213,11 +213,15 @@ export async function measureHost(client: Client, signal: AbortSignal, sampling:
   const field = (name: string) => new RegExp(`^(?:${name})\\s*:\\s*(.+)$`, 'im').exec(hardware)?.[1].trim()
   const frequency = field('cpu MHz')
   const memoryUse = (totalKiB: number, usedKiB: number, availableKiB: number) => ({ totalKiB, usedKiB, availableKiB, percent: percent(totalKiB, usedKiB) ?? 0 })
+  const processes = parseProcessRows(output)
+  const cpuOrder = (a: HostProcess, b: HostProcess) => (b.cpu ?? -1) - (a.cpu ?? -1)
+  const memoryOrder = (a: HostProcess, b: HostProcess) => (b.memoryKiB ?? -1) - (a.memoryKiB ?? -1)
   return { uptime: uptimeLabel(output.get('clock'), output.get('uptime')), load: output.get('load')?.split(/\s+/).slice(0, 3).join(', '),
     disk: root ? `${root.percent}%` : undefined, memory: total ? `${mib(used)} / ${mib(total)} MiB` : undefined,
     memoryPercent: percent(total, used), swap: mem.has('SwapTotal') ? `${mib(swapUsed)} / ${mib(swap)} MiB` : undefined,
     swapPercent: mem.has('SwapTotal') ? percent(swap, swapUsed) ?? 0 : undefined, cpu: cpu && percent(cpu.elapsed, cpu.elapsed - cpu.idle),
-    responseMs, processes: parseProcessRows(output).sort((a, b) => (b.cpu ?? -1) - (a.cpu ?? -1) || (b.memoryKiB ?? 0) - (a.memoryKiB ?? 0)).slice(0, 5),
+    responseMs, processes: [...processes].sort((a, b) => cpuOrder(a, b) || memoryOrder(a, b)).slice(0, 5),
+    memoryProcesses: processes.sort((a, b) => memoryOrder(a, b) || cpuOrder(a, b)).slice(0, 5),
     mounts: mounted, interfaces: interfaceRates(output), cpuBreakdown: cpu?.breakdown,
     ram: total ? memoryUse(total, used, available) : undefined, swapSpace: mem.has('SwapTotal') ? memoryUse(swap, swapUsed, swap - swapUsed) : undefined,
     system: { distribution: output.get('distribution')?.replace(/^"|"$/g, '') || build, kernel, release, architecture, hostname,
@@ -233,6 +237,29 @@ export async function readProcesses(client: Client, signal: AbortSignal) {
   const output = parseProcessRows(sections(await readRemote(client, command, signal)))
   if (!output.length) throw new Error('无法读取进程列表。此功能需要远端系统提供 Linux /proc。')
   return output
+}
+
+export async function readProcessDetails(client: Client, signal: AbortSignal, pid: number, started?: string): Promise<ProcessDetails> {
+  if (!Number.isSafeInteger(pid) || pid < 1) throw new Error('进程编号无效。')
+  const command = String.raw`dir=/proc/${pid};
+start_time() { awk '{ sub(/^.*\) /, ""); print $20 }' "$dir/stat" 2>/dev/null; }
+before=$(start_time); [ -n "$before" ] || exit;
+exe=$(readlink "$dir/exe" 2>/dev/null); cwd=$(readlink "$dir/cwd" 2>/dev/null);
+printf '%s\000%s\000%s\000' "$before" "$exe" "$cwd";
+if [ -r "$dir/environ" ]; then
+  printf 'readable\000'; head -c 65537 "$dir/environ" 2>/dev/null;
+else printf 'unavailable\000'; fi;
+printf '\000%s' "$(start_time)"`
+  const output = await readRemote(client, command, signal)
+  const [before, executable, cwd, readable, ...entries] = output.split('\0')
+  if (!before || before !== entries.pop() || (started && before !== started)) throw new Error('该进程已退出或 PID 已被重用。')
+  const truncated = Buffer.byteLength(entries.join('\0')) >= 65535 || entries.length > 512
+  if (truncated) entries.pop()
+  const environment = readable === 'readable' ? entries.slice(0, 512).flatMap(entry => {
+    const equals = entry.indexOf('=')
+    return equals > 0 ? [{ name: entry.slice(0, equals), value: entry.slice(equals + 1) }] : []
+  }) : undefined
+  return { executable: executable || undefined, cwd: cwd || undefined, environment, truncated }
 }
 
 const reports = {

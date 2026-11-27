@@ -1,19 +1,20 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { Cable, Check, ChevronDown, ChevronRight, CircleHelp, Cloud, Code2, Download, Folder, FolderOpen, HardDrive, Keyboard, KeyRound, Minimize2, Monitor, Pencil, Plus, Search, Server, Settings2, TerminalSquare, Trash2, X } from 'lucide-react'
-import { localShellSchema, shellLabels, type DesktopApi, type Host, type HostInput, type ImportedTheme, type ImportSource, type LocalShell, type QuickCommand, type Resources, type Secret, type TermiusHost, type Workspace } from '../shared/api'
+import { Cable, Check, CircleHelp, Cloud, Code2, Download, FolderOpen, HardDrive, Keyboard, KeyRound, Minimize2, Plus, Search, Settings2, TerminalSquare, Trash2, X } from 'lucide-react'
+import { localShellSchema, shellLabels, type DesktopApi, type Host, type HostInput, type ImportedTheme, type ImportSource, type LocalShell, type QuickCommand, type Resources, type Secret, type TermiusHost, type TermiusView, type Workspace } from '../shared/api'
 import { TerminalPane, cleanError, type Tab, type TermControl } from './terminal'
 import { importedColors, themes } from './themes'
 import { Inspector, type FileOpen } from './inspector'
 import { DiagnosticView, HostMonitor, SystemView, diagnosticTitles, useHostStats, type DiagnosticPane } from './host-monitor'
 import { ResourcesDialog } from './resources'
 import { TermiusDialog } from './termius'
+import { ConnectionManager, QuickConnect } from './connections'
 import { loadBindings, mouseActions, readMouseAction, readShortcut, ShortcutDialog, tabShortcutNumber, type MouseAction } from './terminal-input'
 
 declare global { interface Window { workbench: DesktopApi } }
 
 type DialogState =
   | { kind: 'host'; host?: Host }
-  | { kind: 'auth'; host: Host; replace?: Tab }
+  | { kind: 'auth'; host: Host; replace?: Tab; keepOpen?: boolean }
   | { kind: 'command'; command?: QuickCommand }
   | { kind: 'cloud' }
   | { kind: 'termius' }
@@ -29,14 +30,27 @@ const blankResources: Resources = { keys: [], proxies: [] }
 const newProfile: HostInput = { name: '', host: '', port: 22, username: '', group: '', auth: 'password' }
 const api = () => window.workbench
 const TextEditor = lazy(() => import('./code-editor'))
+type QuickPage = { id: string; kind: 'quick' }
+type DiagnosticPage = { id: string; kind: 'diagnostic'; sessionId: string; pane: DiagnosticPane; processOrder?: 'cpu' | 'memoryKiB' }
+type Page = QuickPage | DiagnosticPage | Tab
+const isTerminal = (page: Page): page is Tab => !('kind' in page)
+const quickPage = (): QuickPage => ({ id: crypto.randomUUID(), kind: 'quick' })
+function readRecent(): string[] | undefined {
+  try {
+    const recent: unknown = JSON.parse(localStorage.getItem('recent-connections') ?? 'null')
+    if (Array.isArray(recent)) return recent.filter((id): id is string => typeof id === 'string').slice(0, 12)
+  } catch { /* Older or malformed settings fall back to saved connections. */ }
+}
 
 export function App() {
   const [workspace, setWorkspace] = useState(blankWorkspace)
   const [resources, setResources] = useState(blankResources)
-  const [tabs, setTabs] = useState<Tab[]>([])
+  const [pages, setPages] = useState<Page[]>(() => [quickPage()])
   const [active, setActive] = useState<string>()
-  const [query, setQuery] = useState('')
-  const [collapsed, setCollapsed] = useState(() => new Set<string>())
+  const [recent, setRecent] = useState(readRecent)
+  const recorded = useRef(new Set<string>())
+  const [termius, setTermius] = useState<TermiusView>()
+  const [sources, setSources] = useState<ImportSource[]>()
   const [dialog, setDialog] = useState<DialogState>()
   const [notice, setNotice] = useState<{ type: 'error' | 'success'; text: string }>()
   const [input, setInput] = useState('')
@@ -46,7 +60,6 @@ export function App() {
   const [bindings, setBindings] = useState(loadBindings)
   const [middle, setMiddle] = useState<MouseAction>(() => readMouseAction('terminal-middle', 'paste'))
   const [right, setRight] = useState<MouseAction>(() => readMouseAction('terminal-right', 'menu'))
-  const [diagnostic, setDiagnostic] = useState<DiagnosticPane>()
   const [dockHeight, setDockHeight] = useState(33)
   const primary = useRef<HTMLElement>(null)
   const [cwd, setCwd] = useState<Record<string, string>>({})
@@ -59,13 +72,17 @@ export function App() {
   const [size, setSize] = useState(() => Math.max(10, Math.min(25, Number(localStorage.getItem('font-size')) || 14)))
   const [editing, setEditing] = useState<FileOpen>()
   const terms = useRef(new Map<string, TermControl>())
-  const tab = tabs.find(item => item.id === active)
-  const sshTab = tab?.address && tab.status === 'ready' ? tab : undefined
+  const tabs = pages.filter(isTerminal)
+  const selectedPage = pages.find(item => item.id === active) ?? pages[0]
+  const tab = isTerminal(selectedPage) ? selectedPage : undefined
+  const diagnostic = !isTerminal(selectedPage) && selectedPage.kind === 'diagnostic' ? selectedPage : undefined
+  const owner = diagnostic ? tabs.find(item => item.id === diagnostic.sessionId) : tab
+  const sshTab = owner?.address && owner.status === 'ready' ? owner : undefined
   const monitor = useHostStats(sshTab?.id)
-  const showDiagnostic = diagnostic && tab?.status === 'ready' ? diagnostic : undefined
   const control = (id: string) => terms.current.get(id)
   const message = (error: unknown) => setNotice({ type: 'error', text: cleanError(error) })
   const refresh = () => api().workspace().then(setWorkspace)
+  const detect = () => api().findFinalShell().then(setSources).catch(error => { setSources([]); message(error) })
 
   useEffect(() => {
     if (!window.workbench) return
@@ -73,55 +90,79 @@ export function App() {
     void api().resources().then(setResources).catch(message)
     void api().localShells().then(setShells).catch(message)
     void api().finalShellThemes().then(setInstalledThemes).catch(message)
-    return api().onSession(event => {
+    void detect()
+    let updated = false
+    const unsubscribeTermius = api().onTermius(view => { updated = true; setTermius(view) })
+    void api().termiusView().then(view => { if (!updated) setTermius(view) }).catch(message)
+    const unsubscribeSession = api().onSession(event => {
       if (event.kind === 'output') {
         control(event.id)?.write(event.data)
       } else if (event.kind === 'status') {
-        setTabs(items => items.map(item => item.id === event.id ? { ...item, status: event.status, secret: undefined } : item))
+        setPages(items => items.map(item => isTerminal(item) && item.id === event.id ? { ...item, status: event.status, secret: undefined } : item))
         if (event.message) message(event.message)
       }
     })
+    return () => { updated = true; unsubscribeTermius(); unsubscribeSession() }
   }, [])
+  useEffect(() => {
+    const open = pages.filter(isTerminal)
+    const newlyConnected = open.filter(item => item.status === 'ready' && item.hostId && !recorded.current.has(item.id))
+    recorded.current = new Set(open.filter(item => recorded.current.has(item.id) || newlyConnected.includes(item)).map(item => item.id))
+    if (newlyConnected.length) setRecent(previous => [...new Set([...newlyConnected.map(item => item.hostId!).reverse(), ...(previous ?? [])])].slice(0, 12))
+  }, [pages])
+  useEffect(() => { if (recent) localStorage.setItem('recent-connections', JSON.stringify(recent)) }, [recent])
   useEffect(() => {
     if (!notice) return
     const timer = setTimeout(() => setNotice(undefined), notice.type === 'error' ? 7500 : 4000)
     return () => clearTimeout(timer)
   }, [notice])
-  const groups = new Map<string, Host[]>()
-  for (const host of [...workspace.hosts].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))) {
-    if (query && ![host.name, host.host, host.username, host.group].join(' ').toLowerCase().includes(query.toLowerCase())) continue
-    const key = host.group || '未分组'
-    groups.set(key, [...(groups.get(key) ?? []), host])
-  }
+  const quickHosts = recent ? recent.flatMap(id => workspace.hosts.find(item => item.id === id) ?? []) : workspace.hosts.slice(0, 12)
 
   function selectTab(id: string) {
     setActive(id)
     setSearch(false)
-    setDiagnostic(undefined)
   }
 
-  function addTab(next: Tab, replace?: Tab) {
-    setTabs(items => replace ? items.map(item => item.id === replace.id ? next : item) : [...items, next])
+  function addTab(next: Tab, replace?: Tab, keepOpen = false) {
+    setPages(items => replace ? items.flatMap(item => item.id === replace.id ? [next] :
+      !isTerminal(item) && item.kind === 'diagnostic' && item.sessionId === replace.id ? [] : [item]) : [...items, next])
     if (replace) setCwd(current => { const next = { ...current }; delete next[replace.id]; return next })
     selectTab(next.id)
-    setDialog(undefined)
+    setDialog(keepOpen ? { kind: 'connections' } : undefined)
   }
 
-  function create(host?: Host, secret?: Secret, replace?: Tab) {
+  function create(host?: Host, secret?: Secret, replace?: Tab, keepOpen = false) {
     const shell = replace?.localShell ?? localShell
     addTab({ id: crypto.randomUUID(), title: host?.name ?? (shell === 'default' ? '本地终端' : shellLabels[shell]), hostId: host?.id,
       detail: host ? `${host.username}@${host.host}` : shellLabels[shell], address: host?.host, viaRelay: !!(host?.jumpId || host?.proxyId),
-      localShell: host ? undefined : shell, secret, status: 'opening' }, replace)
+      localShell: host ? undefined : shell, secret, status: 'opening' }, replace, keepOpen)
   }
 
-  function connectTermius(host: TermiusHost) {
+  function connectTermius(host: TermiusHost, keepOpen = false) {
     addTab({ id: crypto.randomUUID(), title: host.name, termiusHostId: host.id, address: host.host,
-      detail: `${host.username}@${host.host}`, status: 'opening' })
+      detail: `${host.username}@${host.host}`, status: 'opening' }, undefined, keepOpen)
   }
 
-  function connect(host: Host) {
-    if (host.auth === 'agent') create(host)
-    else setDialog({ kind: 'auth', host })
+  function connect(host: Host, keepOpen = false) {
+    if (host.auth === 'agent') create(host, undefined, undefined, keepOpen)
+    else setDialog({ kind: 'auth', host, keepOpen })
+  }
+
+  function openDiagnostic(pane: DiagnosticPane, processOrder?: DiagnosticPage['processOrder']) {
+    if (!sshTab) return
+    const id = `${sshTab.id}:${pane}`
+    setPages(items => {
+      const existing = items.find(item => item.id === id)
+      if (!existing) return [...items, { id, kind: 'diagnostic', sessionId: sshTab.id, pane, processOrder }]
+      return items.map(item => item.id === id && !isTerminal(item) && item.kind === 'diagnostic' ? { ...item, processOrder } : item)
+    })
+    selectTab(id)
+  }
+
+  function newQuickPage() {
+    const next = quickPage()
+    setPages(items => [...items, next])
+    selectTab(next.id)
   }
 
   function reconnect(session: Tab) {
@@ -143,27 +184,25 @@ export function App() {
       const inTerminal = target?.closest('.terminal-pane') || target === document.body
       const shortcut = readShortcut(event, bindings)
       const digit = tabShortcutNumber(event)
-      if (digit && tabs[Number(digit) - 1]) {
+      if (digit && pages[Number(digit) - 1]) {
         event.preventDefault(); event.stopPropagation()
-        if (!event.repeat) selectTab(tabs[Number(digit) - 1].id)
+        if (!event.repeat) selectTab(pages[Number(digit) - 1].id)
         return
       }
-      if (!shortcut || (shortcut === 'reconnect' && (!tab || !inTerminal || showDiagnostic || !['closed', 'error'].includes(tab.status)))) return
-      if ((shortcut === 'copy' || shortcut === 'paste') && (!tab || !inTerminal || showDiagnostic)) return
-      if ((shortcut === 'find' || shortcut === 'fullscreen' || shortcut === 'close') && !tab && !fullscreen) return
+      if (!shortcut || (shortcut === 'reconnect' && (!tab || !inTerminal || !['closed', 'error'].includes(tab.status)))) return
+      if ((shortcut === 'copy' || shortcut === 'paste') && (!tab || !inTerminal)) return
+      if (shortcut === 'find' && !tab) return
       event.preventDefault(); event.stopPropagation()
       if (event.repeat) return
       if (shortcut === 'connections') setDialog({ kind: 'connections' })
       else if (shortcut === 'fullscreen') toggleFullScreen()
       else if (shortcut === 'previous' || shortcut === 'next') {
-        if (tabs.length > 0) {
-          const index = tabs.findIndex(item => item.id === active)
-          selectTab(tabs[(index + tabs.length + (shortcut === 'next' ? 1 : -1)) % tabs.length].id)
-        }
-      } else if (tab) {
+        const index = pages.indexOf(selectedPage)
+        selectTab(pages[(index + pages.length + (shortcut === 'next' ? 1 : -1)) % pages.length].id)
+      } else if (shortcut === 'close') close(selectedPage.id)
+      else if (tab) {
         if (shortcut === 'reconnect') reconnect(tab)
-        else if (shortcut === 'close') close(tab.id)
-        else if (shortcut === 'find') { setDiagnostic(undefined); setSearch(value => !value) }
+        else if (shortcut === 'find') setSearch(value => !value)
         else void control(tab.id)?.[shortcut]().catch(message)
       }
     }
@@ -172,15 +211,21 @@ export function App() {
   })
 
   function close(id: string) {
-    api().closeSession(id).catch(message)
-    const index = tabs.findIndex(item => item.id === id)
-    const remaining = tabs.filter(item => item.id !== id)
-    setTabs(remaining)
-    if (active === id) {
-      setActive(remaining[Math.max(0, index - 1)]?.id)
+    const index = pages.findIndex(item => item.id === id)
+    if (index === -1) return
+    const closing = pages[index]
+    const terminal = isTerminal(closing)
+    if (terminal) void api().closeSession(id).catch(message)
+    const remaining = pages.filter(item => item.id !== id &&
+      !(terminal && !isTerminal(item) && item.kind === 'diagnostic' && item.sessionId === id))
+    if (!remaining.length) remaining.push(quickPage())
+    setPages(remaining)
+    if (!remaining.includes(selectedPage)) {
+      const source = !terminal && closing.kind === 'diagnostic' ? closing.sessionId : undefined
+      setActive(remaining.find(item => item.id === source)?.id ?? remaining[Math.min(remaining.length - 1, Math.max(0, index - 1))].id)
       setSearch(false)
-      setDiagnostic(undefined)
     }
+    if (!terminal) return
     if (editing?.id === id) setEditing(undefined)
     setCwd(current => {
       const next = { ...current }
@@ -216,7 +261,7 @@ export function App() {
     </header>
     <main className="workspace">
       <aside className="sidebar" aria-label="主机侧栏">
-        {sshTab ? <HostMonitor key={sshTab.id} id={sshTab.id} address={sshTab.address!} selected={diagnostic} onOpen={setDiagnostic} onProblem={message} monitor={monitor} /> :
+        {sshTab ? <HostMonitor key={sshTab.id} id={sshTab.id} address={sshTab.address!} selected={diagnostic?.pane} onOpen={openDiagnostic} onProblem={message} monitor={monitor} /> :
           <div className="monitor-idle"><p className="monitor-note">连接 SSH 后显示主机指标。</p></div>}
       </aside>
       <section ref={primary} className="primary" aria-label="终端工作区">
@@ -224,54 +269,51 @@ export function App() {
           <button className="icon-button connection-launcher" title="连接管理" aria-label="连接管理" aria-haspopup="dialog"
             onClick={() => setDialog({ kind: 'connections' })}><FolderOpen size={19} /></button>
           <div className="tabs" role="tablist" aria-label="会话">
-            {tabs.length === 0 && <span className="tab-placeholder"><TerminalSquare size={16} /> 工作台</span>}
-            {tabs.map(item => <div key={item.id} className={active === item.id && !showDiagnostic ? 'session-tab current' : 'session-tab'}>
-              <button role="tab" aria-selected={active === item.id && !showDiagnostic} onClick={() => selectTab(item.id)}>
-                <span className={'session-dot ' + item.status} />{item.title}
-              </button>
-              <button className="icon-button" title={`关闭 ${item.title}`} onClick={() => close(item.id)}><X size={13} /></button>
-            </div>)}
-            {showDiagnostic && <div className="session-tab current">
-              <button role="tab" aria-selected="true">{diagnosticTitles[showDiagnostic]}</button>
-              <button className="icon-button" title="返回终端" onClick={() => setDiagnostic(undefined)}><X size={13} /></button>
-            </div>}
+            {pages.map((item, index) => {
+              const title = isTerminal(item) ? item.title : item.kind === 'quick' ? '快速连接' :
+                `${diagnosticTitles[item.pane]} · ${tabs.find(session => session.id === item.sessionId)?.title ?? 'SSH'}`
+              return <div key={item.id} className={selectedPage.id === item.id ? 'session-tab current' : 'session-tab'}>
+                <button role="tab" aria-selected={selectedPage.id === item.id} title={title} onClick={() => selectTab(item.id)}>
+                  {isTerminal(item) && <span className={'session-dot ' + item.status} />}<span className="tab-number" aria-hidden="true">{index + 1}</span><span className="tab-label">{title}</span>
+                </button>
+                <button className="icon-button" title={`关闭 ${title}`} onClick={() => close(item.id)}><X size={13} /></button>
+              </div>
+            })}
           </div>
-          <button className="icon-button" title="新建本地标签页" onClick={() => create()}><Plus size={17} /></button>
-          {tab && <button className="icon-button" title="搜索终端" onClick={() => { setDiagnostic(undefined); setSearch(value => !value) }}><Search size={15} /></button>}
+          <button className="icon-button" title="新建标签页" onClick={newQuickPage}><Plus size={17} /></button>
+          {tab && <button className="icon-button" title="搜索终端" onClick={() => setSearch(value => !value)}><Search size={15} /></button>}
           {fullscreen && <button className="icon-button" title="退出全屏" onClick={toggleFullScreen}><Minimize2 size={15} /></button>}
           <button className={inspector ? 'icon-button toggled' : 'icon-button'} title="切换工具面板" aria-pressed={inspector}
             onClick={() => setInspector(value => !value)}><HardDrive size={16} /></button>
         </div>
         <div className="terminal-area">
-          {tabs.length === 0 && <div className="welcome">
-            <div className="welcome-icon"><TerminalSquare size={36} strokeWidth={1.45} /></div>
-            <h2>打开一个会话</h2>
-            <p>连接 SSH 主机，或从本机终端开始。</p>
-            <div className="welcome-actions">
-              {workspace.hosts.length ? <button className="accent-button" onClick={() => setDialog({ kind: 'connections' })}><FolderOpen size={16} /> 打开连接</button> :
-                <button className="accent-button" onClick={() => setDialog({ kind: 'host' })}><Plus size={16} /> 新建 SSH 连接</button>}
-              <button className="muted-button" onClick={() => create()}><Monitor size={16} /> 打开本地终端</button>
-            </div>
-            {workspace.hosts.length === 0 && <button className="import-link" onClick={() => setDialog({ kind: 'import' })}><FolderOpen size={14} /> 导入已有连接</button>}
-          </div>}
+          {!tab && !diagnostic && <QuickConnect hosts={quickHosts} sources={sources} onOpen={connect} onClear={() => setRecent([])}
+            onManage={() => setDialog({ kind: 'connections' })} onLocal={() => create()} onImport={() => setDialog({ kind: 'import' })} />}
           {tabs.map(item => <TerminalPane key={item.id} ref={instance => {
             if (instance) terms.current.set(item.id, instance); else terms.current.delete(item.id)
-          }} tab={item} active={active === item.id && !showDiagnostic} theme={terminalTheme} size={size} search={search}
+          }} tab={item} active={selectedPage.id === item.id} theme={terminalTheme} size={size} search={search}
           middle={middle} right={right} onFind={() => setSearch(true)} onReconnect={() => reconnect(item)}
           onSearchClose={() => { setSearch(false); control(item.id)?.focus() }}
           onCwd={path => setCwd(current => ({ ...current, [item.id]: path }))} onError={message} />)}
-          {showDiagnostic === 'system' ? <SystemView monitor={monitor} /> : showDiagnostic && tab &&
-            <DiagnosticView key={`${tab.id}:${showDiagnostic}`} id={tab.id} kind={showDiagnostic} address={tab.address} viaRelay={tab.viaRelay} />}
+          {diagnostic?.pane === 'system' && (sshTab ? <SystemView monitor={monitor} /> : <p className="diagnostic-closed">此 SSH 会话已断开。</p>)}
+          {pages.flatMap(page => {
+            if (isTerminal(page) || page.kind !== 'diagnostic' || page.pane === 'system') return []
+            const session = tabs.find(item => item.id === page.sessionId)
+            return <div className="diagnostic-page" key={page.id} hidden={selectedPage.id !== page.id}>
+              <DiagnosticView id={page.sessionId} kind={page.pane} address={session?.address} viaRelay={session?.viaRelay}
+                disconnected={session?.status !== 'ready'} processOrder={page.processOrder} />
+            </div>
+          })}
         </div>
-        {!showDiagnostic && <form className="composer" onSubmit={event => { event.preventDefault(); sendCommand(input) }}>
+        {tab && <form className="composer" onSubmit={event => { event.preventDefault(); sendCommand(input) }}>
           <Code2 size={18} />
           <input aria-label="命令输入" value={input} onChange={event => setInput(event.target.value)} list="command-history"
             placeholder={tab?.status === 'ready' ? '输入命令，回车发送并保存到历史' : '连接后可在这里输入命令'} disabled={tab?.status !== 'ready'} />
           <datalist id="command-history">{workspace.history.slice(0, 60).map(command => <option key={command} value={command} />)}</datalist>
           <button className="muted-button" disabled={!input.trim() || tab?.status !== 'ready'} type="submit">发送 <span className="shortcut">↵</span></button>
         </form>}
-        {inspector && <>
-          <div className="dock-handle" role="separator" aria-label="调整工具面板高度" aria-orientation="horizontal"
+        {inspector && owner && <>
+          <div className="dock-handle" hidden={!tab} role="separator" aria-label="调整工具面板高度" aria-orientation="horizontal"
             aria-valuemin={24} aria-valuemax={64} aria-valuenow={dockHeight} tabIndex={0}
             onPointerDown={event => event.currentTarget.setPointerCapture(event.pointerId)}
             onPointerMove={event => {
@@ -284,8 +326,8 @@ export function App() {
               event.preventDefault()
               setDockHeight(height => Math.max(24, Math.min(64, height + (event.key === 'ArrowUp' ? 3 : -3))))
             }}><span /></div>
-          <div className="tool-dock" style={{ height: `${dockHeight}%` }}>
-            <Inspector tab={tab} cwd={tab && cwd[tab.id]} commands={workspace.commands} history={workspace.history}
+          <div className="tool-dock" hidden={!tab} style={{ height: `${dockHeight}%` }}>
+            <Inspector tab={owner} cwd={cwd[owner.id]} commands={workspace.commands} history={workspace.history}
               onProblem={message} onRun={sendCommand} onFill={setInput} onEdit={setEditing}
               onCommand={command => setDialog({ kind: 'command', command })} />
           </div>
@@ -293,8 +335,8 @@ export function App() {
       </section>
     </main>
     <footer className="statusbar">
-      <span className={'session-dot ' + (tab?.status ?? '')} /><span>{tab ? statusLabel(tab.status) : '就绪'}</span>
-      {tab && <span className="status-detail">{tab.detail}</span>}
+      <span className={'session-dot ' + (owner?.status ?? '')} /><span>{owner ? statusLabel(owner.status) : '就绪'}</span>
+      {owner && <span className="status-detail">{owner.detail}</span>}
       <span className="status-spacer" />
       <span>UTF-8</span><span className="status-separator" /><span>Shell Workbench</span>
     </footer>
@@ -305,39 +347,17 @@ export function App() {
       onDelete={host => setDialog({ kind: 'delete', host })} onSave={async (host, secret) => {
         await api().saveHost(host, secret); await refresh(); setDialog(undefined)
       }} />}
-    {dialog?.kind === 'auth' && <AuthDialog host={dialog.host} onClose={() => setDialog(undefined)}
-      onConnect={(host, secret) => create(host, secret, dialog.replace)} />}
+    {dialog?.kind === 'auth' && <AuthDialog host={dialog.host} onClose={() => setDialog(dialog.keepOpen ? { kind: 'connections' } : undefined)}
+      onConnect={(host, secret) => create(host, secret, dialog.replace, dialog.keepOpen)} />}
     {dialog?.kind === 'command' && <CommandDialog command={dialog.command} onClose={() => setDialog(undefined)}
       onSave={async input => { await api().saveCommand(input); await refresh(); setDialog(undefined) }}
       onRemove={async id => { await api().removeCommand(id); await refresh(); setDialog(undefined) }} />}
-    {dialog?.kind === 'connections' && <Modal title="连接管理" onClose={() => setDialog(undefined)}>
-      <label className="filter"><Search size={15} /><input autoFocus value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索名称或主机" aria-label="搜索连接" /></label>
-      <div className="profile-list connection-profiles">
-        {[...groups.entries()].map(([group, hosts]) => <section className="profile-group" key={group}>
-          <button className="group-toggle" onClick={() => setCollapsed(prev => {
-            const next = new Set(prev)
-            if (next.has(group)) next.delete(group); else next.add(group)
-            return next
-          })} aria-expanded={!collapsed.has(group) || !!query}>
-            {collapsed.has(group) && !query ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-            <Folder size={14} /><span>{group}</span><small>{hosts.length}</small>
-          </button>
-          {(!collapsed.has(group) || query) && hosts.map(host => <div key={host.id} className="profile-row">
-            <button className="profile-connect" onClick={() => connect(host)}>
-              <Server size={15} /><div><strong>{host.name}</strong><small>{host.username}@{host.host}</small></div>
-            </button>
-            <button className="icon-button profile-edit" title={`编辑 ${host.name}`} onClick={() => setDialog({ kind: 'host', host })}><Pencil size={13} /></button>
-          </div>)}
-        </section>)}
-        {groups.size === 0 && <p className="muted sidebar-note">{workspace.hosts.length ? '没有匹配的连接。' : '还没有保存的连接。'}</p>}
-      </div>
-      <div className="dialog-actions">
-        <button className="muted-button" onClick={() => setDialog({ kind: 'termius' })}><Cloud size={15} /> Termius Vault</button>
-        <button className="muted-button" title="导入连接" onClick={() => setDialog({ kind: 'import' })}><FolderOpen size={15} /> 导入连接</button>
-        <button className="accent-button" onClick={() => setDialog({ kind: 'host' })}><Plus size={15} /> 新建 SSH 连接</button>
-      </div>
-    </Modal>}
-    {dialog?.kind === 'import' && <ImportDialog onClose={() => setDialog(undefined)} onImport={importProfiles} />}
+    {dialog?.kind === 'connections' && <ConnectionManager hosts={workspace.hosts} termius={termius} sources={sources}
+      onClose={() => setDialog(undefined)} onNew={() => setDialog({ kind: 'host' })} onEdit={host => setDialog({ kind: 'host', host })}
+      onImport={() => setDialog({ kind: 'import' })}
+      onLocal={connect} onTermius={connectTermius} onVault={() => setDialog({ kind: 'termius' })} />}
+    {dialog?.kind === 'import' && <ImportDialog onClose={() => setDialog(undefined)} onImport={importProfiles}
+      sources={sources} onDetect={detect} />}
     {dialog?.kind === 'termius' && <TermiusDialog hosts={workspace.hosts} resources={resources} onClose={() => setDialog(undefined)} onConnect={connectTermius}
       onCopied={() => Promise.all([refresh(), api().resources().then(setResources)])} />}
     {dialog?.kind === 'delete' && <Modal title="删除连接" onClose={() => setDialog(undefined)}>
@@ -432,26 +452,14 @@ function CloudDialog({ onClose, onSuccess }: { onClose(): void; onSuccess(result
     </form>
   </Modal>
 }
-function ImportDialog({ onClose, onImport }: {
+function ImportDialog({ onClose, onImport, sources, onDetect }: {
+  sources?: ImportSource[]; onDetect(): Promise<void>
   onClose(): void; onImport(kind: 'folder' | 'backup', path?: string): Promise<void>
 }) {
-  const [sources, setSources] = useState<ImportSource[]>()
   const [selected, setSelected] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  useEffect(() => {
-    let cancelled = false
-    void api().findFinalShell().then(found => {
-      if (cancelled) return
-      setSources(found)
-      setSelected(found[0]?.path ?? '')
-    }).catch(error => {
-      if (cancelled) return
-      setSources([])
-      setError(cleanError(error))
-    })
-    return () => { cancelled = true }
-  }, [])
+  const selectedSource = sources?.find(source => source.path === selected)?.path ?? sources?.[0]?.path
 
   const run = async (kind: 'folder' | 'backup', path?: string) => {
     setBusy(true)
@@ -466,16 +474,17 @@ function ImportDialog({ onClose, onImport }: {
       {!sources ? <p>正在检测本机的 FinalShell 连接…</p> : sources.length === 0 ? <p>常用目录里未找到 FinalShell 连接。</p> :
         <fieldset className="import-sources"><legend>检测到的 FinalShell 数据</legend>
           {sources.map(source => <label className="import-source" key={source.path}>
-            <input name="import-source" type="radio" checked={selected === source.path} onChange={() => setSelected(source.path)} />
+            <input name="import-source" type="radio" checked={selectedSource === source.path} onChange={() => setSelected(source.path)} />
             <span><strong>{source.hosts} 个 SSH 连接</strong><code>{source.path}</code></span>
           </label>)}
         </fieldset>}
       {error && <p className="field-error" role="alert">{error}</p>}
     </div>
     <div className="dialog-actions">
+      <button className="muted-button" disabled={busy} onClick={() => void onDetect()}>重新检测</button>
       <button className="muted-button" disabled={busy} onClick={() => void run('folder')}>浏览目录</button>
       <button className="muted-button" disabled={busy} onClick={() => void run('backup')}>打开备份</button>
-      {selected && <button className="accent-button" disabled={busy} onClick={() => void run('folder', selected)}>
+      {selectedSource && <button className="accent-button" disabled={busy} onClick={() => void run('folder', selectedSource)}>
         <FolderOpen size={15} />{busy ? '正在导入…' : '导入检测到的连接'}</button>}
     </div>
   </Modal>
@@ -485,10 +494,14 @@ function statusLabel(status: Tab['status']) {
   return { opening: '连接中', ready: '已连接', closed: '已结束', error: '连接失败' }[status]
 }
 
-export function Modal({ title, onClose, children, wide }: { title: string; onClose(): void; children: ReactNode; wide?: boolean }) {
+export function Modal({ title, onClose, children, wide, className }: { title: string; onClose(): void; children: ReactNode; wide?: boolean; className?: string }) {
   const element = useRef<HTMLDialogElement>(null)
-  useEffect(() => { element.current?.showModal() }, [])
-  return <dialog ref={element} className={wide ? 'modal wide' : 'modal'} onCancel={event => { event.preventDefault(); onClose() }}>
+  useEffect(() => {
+    const dialog = element.current
+    dialog?.showModal()
+    dialog?.querySelector<HTMLElement>('[data-initial-focus]')?.focus()
+  }, [])
+  return <dialog ref={element} className={['modal', wide && 'wide', className].filter(Boolean).join(' ')} onCancel={event => { event.preventDefault(); onClose() }}>
     <div className="modal-title"><h2>{title}</h2><button className="icon-button" title="关闭" onClick={onClose}><X size={17} /></button></div>
     {children}
   </dialog>

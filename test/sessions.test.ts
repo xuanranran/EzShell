@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { generateKeyPairSync, randomUUID } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer as httpServer } from 'node:http'
 import { connect as tcpConnect, createServer as tcpServer, type AddressInfo, type Socket } from 'node:net'
@@ -20,7 +20,7 @@ const hostSample = [
   '---mem---\nMemTotal: 1000 kB\nMemAvailable: 750 kB\nSwapTotal: 100 kB\nSwapFree: 50 kB',
   '---load---\n0.20 0.30 0.40',
   '---cpu---\ncpu 10 0 10 80 0 0 0 0', '---cpuend---\ncpu 15 0 15 90 0 0 0 0', '---cores---\n2',
-  '---ticks---\n42\t700\t10\n43\t500\t50', '---process---\n42\t700\t12\troot\t2048\tsample proc\n43\t501\t1\tuser\t\tnew process',
+  '---ticks---\n42\t700\t10\n43\t500\t50\n44\t490\t6', '---process---\n42\t700\t12\troot\t2048\tsample proc\n43\t501\t1\tuser\t\tnew process\n44\t490\t6\troot\t4096\tmemory proc',
   '---netstart---\neth0: 100 0 0 0 0 0 0 0 100 0 0 0 0 0 0 0',
   '---netend---\neth0: 204 0 0 0 0 0 0 0 308 0 0 0 0 0 0 0', '---start---\n100.00', '---end---\n101.00',
 ].join('\n') + '\n'
@@ -49,6 +49,10 @@ function fixture(key: string | Buffer, mountGate = Promise.resolve()) {
           if (request.command.includes('df -Pk')) {
             const channel = accept()
             void mountGate.then(() => channel.end(diskSample))
+            return
+          }
+          if (request.command.includes('start_time()')) {
+            accept().end(['700', '/bin/sample', '/fixture', 'readable', 'PATH=/bin', 'DEMO=a=b', '', '700'].join('\0'))
             return
           }
           const sections = request.command.includes('---listen---')
@@ -123,6 +127,7 @@ test('opens SSH, lists SFTP files and samples live health while file system stat
   assert.equal(stats.swapPercent, 50)
   assert.equal(stats.disk, undefined)
   assert.equal(stats.processes[0].cpu, 20)
+  assert.equal(stats.memoryProcesses[0].pid, 44)
   assert.ok(stats.responseMs !== undefined)
   assert.deepEqual(stats.interfaces, [{ name: 'eth0', receive: 104, transmit: 208, receivedBytes: 204, sentBytes: 308 }])
   assert.equal((await service.stats(id)).memoryPercent, 25)
@@ -139,12 +144,71 @@ test('opens SSH, lists SFTP files and samples live health while file system stat
   assert.equal(processes[0].executable, '/bin/sample')
   assert.equal(processes[1].cpu, undefined)
   assert.equal(processes[1].memoryKiB, undefined)
+  assert.deepEqual(await service.processDetails(id, 42, processes[0].started), {
+    executable: '/bin/sample', cwd: '/fixture', environment: [{ name: 'PATH', value: '/bin' }, { name: 'DEMO', value: 'a=b' }], truncated: false,
+  })
+  await assert.rejects(service.processDetails(id, 42, '699'), /PID/)
   const report = await service.diagnostic(id, 'network')
   assert.deepEqual(report[2].rows?.[0].slice(0, 3), ['tcp', '127.0.0.1', '22'])
   const routes = await service.diagnostic(id, 'routes')
   assert.equal(routes[0].text, 'local 127.0.0.0/8 dev lo')
   assert.ok(events.some(e => e.kind === 'status' && e.status === 'ready'))
   service.close(id)
+})
+
+test('verifies a changed SSH host key before replacing the saved fingerprint', { timeout: 25000 }, async t => {
+  const key = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs1', format: 'pem' })
+  const parsed = utils.parseKey(key)
+  if (parsed instanceof Error || Array.isArray(parsed)) throw new Error('Invalid fixture key')
+  const observed = 'SHA256:' + createHash('sha256').update(parsed.getPublicSSH()).digest('base64').replace(/=+$/, '')
+  const server = fixture(key)
+  t.after(() => server.close())
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address() as AddressInfo
+  const root = await mkdtemp(path.join(tmpdir(), 'workbench-ssh-rotation-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const file = path.join(root, 'data.json')
+  const store = new Store(file)
+  const host = await store.saveHost({ name: 'Rotated key fixture', host: '127.0.0.1', port, username: 'test-user', auth: 'password', group: '' })
+  const endpoint = JSON.stringify([host.host, port])
+  const previous = 'SHA256:' + 'a'.repeat(43)
+  await store.saveFingerprint(endpoint, previous)
+  let approve = false
+  let prompts = 0
+  const service = new Sessions(store, async () => ({}), async request => {
+    assert.deepEqual(request.previous, [previous])
+    assert.equal(request.fingerprint, observed)
+    assert.equal(request.algorithm, 'ssh-rsa')
+    prompts++
+    return approve
+  }, () => {}, () => {})
+  t.after(() => service.closeAll())
+  const request = () => ({ id: randomUUID(), hostId: host.id, secret: { password: fakeSecret }, cols: 80, rows: 24 })
+  await assert.rejects(service.create(request()), /指纹已变化/)
+  assert.equal(store.fingerprint(endpoint), previous)
+  approve = true
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const next = request()
+    await service.create(next)
+    service.close(next.id)
+  }
+  assert.equal(prompts, 2)
+  const loaded = new Store(file)
+  await loaded.load()
+  assert.equal(loaded.fingerprint(endpoint), observed)
+  assert.equal(loaded.hostPublicKey(endpoint), `ssh-rsa ${parsed.getPublicSSH().toString('base64')}`)
+
+  const cloud = { host, secret: { password: fakeSecret }, accountId: 'fixture-vault', fingerprints: [previous] }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const next = request()
+    await service.create(next, cloud)
+    service.close(next.id)
+  }
+  assert.equal(prompts, 3)
+  assert.deepEqual(cloud.fingerprints, [previous])
+  approve = false
+  await assert.rejects(service.create(request(), { ...cloud, accountId: 'other-fixture-vault' }), /指纹已变化/)
+  assert.equal(prompts, 4)
 })
 
 test('opens an SSH session through HTTP CONNECT and SOCKS5 relays', { timeout: 25000 }, async t => {

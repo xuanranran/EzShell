@@ -76,6 +76,7 @@ const api: DesktopApi = {
   download: (...args) => invoke('download', ...args),
   stats: id => invoke('stats', id),
   processes: id => invoke('processes', id),
+  processDetails: (...args) => invoke('processDetails', ...args),
   copySshAddress: id => invoke('copySshAddress', id),
   diagnostic: (...args) => invoke('diagnostic', ...args),
   forwards: id => invoke('forwards', id),
