@@ -1,13 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
-import { readFile, rename, rm, stat } from 'node:fs/promises'
+import { opendir, readFile, rename, rm, stat } from 'node:fs/promises'
 import { createServer, type Server, type Socket } from 'node:net'
 import path from 'node:path'
 import { homedir } from 'node:os'
 import { pipeline } from 'node:stream/promises'
 import { Client, type ClientChannel, type ConnectConfig, type FileEntryWithStats, type SFTPWrapper } from 'ssh2'
 import { spawn, type IPty } from 'node-pty'
-import type { Diagnostic, DiagnosticSection, Directory, FileEdit, Forward, Host, HostStats, Secret, SessionEvent, SessionRequest, Transfer } from '../shared/api'
+import type { Diagnostic, DiagnosticSection, Directory, FileEdit, Forward, Host, HostStats, LocalShell, Secret, SessionEvent, SessionRequest, Transfer } from '../shared/api'
 import { checksum, Store } from './store'
 import { readPrivateKey } from './keys'
 import { localProgram } from './local-shells'
@@ -18,7 +18,7 @@ const maxText = 1024 * 1024
 type ActiveForward = { info: Forward; server: Server; sockets: Set<Socket> }
 type Session = {
   id: string; phase: 'opening' | 'ready' | 'closed'; stream?: ClientChannel; terminal?: IPty
-  host?: Host; abort: AbortController; trace?: Promise<DiagnosticSection[]>
+  host?: Host; localShell?: LocalShell; abort: AbortController; trace?: Promise<DiagnosticSection[]>
   sampling: HostSamplingState; monitoring?: Promise<HostStats>
   cloud?: CloudSshSource
   clients: Client[]; forwarders: Map<string, ActiveForward>; sftp?: Promise<SFTPWrapper>
@@ -61,6 +61,7 @@ export class Sessions {
   private async openLocal(session: Session, { cols, rows, localShell }: SessionRequest) {
     const { executable, args } = await localProgram(localShell)
     this.requireOpen(session)
+    session.localShell = localShell
     const terminal = spawn(executable, args, {
       name: 'xterm-256color', cols, rows, cwd: homedir(), env: process.env,
     })
@@ -248,6 +249,35 @@ export class Sessions {
       } })
       .sort((a, b) => Number(b.kind === 'directory') - Number(a.kind === 'directory') || a.name.localeCompare(b.name, undefined, { numeric: true }))
     return { path: directory, entries }
+  }
+
+  async completePath(id: string, parent: string, prefix: string, cwd?: string) {
+    const session = this.running.get(id)
+    if (!session || session.phase !== 'ready') return []
+    const visible = (name: string) => !/[\u0000-\u001f\u007f]/.test(name) && (!name.startsWith('.') || prefix.startsWith('.'))
+    try {
+      if (session.host) {
+        const remote = parent.startsWith('~/') ? parent.slice(2) : path.posix.resolve(cwd ?? '/', parent || '.')
+        const requested = parent.startsWith('~/') || cwd || parent.startsWith('/') ? remote : parent || '.'
+        const { entries } = await this.directory(id, requested)
+        return entries.filter(({ name }) => visible(name) && name.startsWith(prefix)).slice(0, 30)
+          .map(({ name, kind }) => ({ name, directory: kind === 'directory' }))
+      }
+      if (!session.terminal || session.localShell === 'wsl' || session.localShell === 'git-bash') return []
+      const windows = process.platform === 'win32'
+      const base = cwd && windows ? cwd.replace(/^\/([a-z]:\/)/i, '$1') : cwd
+      const homeRelative = /^~[/\\]/.test(parent)
+      const local = path.resolve(homeRelative ? homedir() : base || homedir(), homeRelative ? parent.slice(2) : parent || '.')
+      const results = []
+      const directory = await opendir(local)
+      for await (const entry of directory) {
+        const matches = windows ? entry.name.toLowerCase().startsWith(prefix.toLowerCase()) : entry.name.startsWith(prefix)
+        if (!matches || !visible(entry.name)) continue
+        results.push({ name: entry.name, directory: entry.isDirectory() })
+        if (results.length >= 30 || session.abort.signal.aborted) break
+      }
+      return results
+    } catch { return [] }
   }
 
   async readFile(id: string, remote: string): Promise<FileEdit> {

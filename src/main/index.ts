@@ -72,6 +72,7 @@ async function start() {
     },
   })
   const window = mainWindow
+  window.removeMenu()
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', event => event.preventDefault())
   window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
@@ -334,6 +335,8 @@ async function start() {
   listen('data', z.tuple([uuid, z.string().max(1024 * 1024)]), (value, data) => connections.write(value, data))
   listen('resize', z.tuple([uuid, cols, rows]), (value, width, height) => connections.resize(value, width, height))
   handle('directory', z.tuple([uuid, z.union([remotePath, z.literal('')])]), (...args) => connections.directory(...args))
+  const completionPath = z.string().max(4096).refine(value => !value.includes('\0'))
+  handle('completePath', z.tuple([uuid, completionPath, completionPath, remotePath.optional()]), (...args) => connections.completePath(...args))
   handle('readFile', at, (...args) => connections.readFile(...args))
   handle('writeFile', z.tuple([uuid, fileEdit]), (...args) => connections.writeFile(...args))
   handle('mkdir', z.tuple([uuid, remotePath, basename]), (...args) => connections.mkdir(...args))

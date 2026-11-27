@@ -48,6 +48,7 @@ export function ShortcutDialog({ bindings, onChange, onClose }: { bindings: Bind
   const [error, setError] = useState('')
   return <Modal title="终端快捷键" onClose={onClose}>
     <p className="muted">按 Alt 或 Command 加数字 1–9，切换到对应会话。</p>
+    <p className="muted">双击 Ctrl 切换终端和命令输入框，单按 Alt 打开历史。在命令输入框内按 Tab 补全。</p>
     <div className="shortcut-settings">{keys.map(key => <div key={key}>
       <span>{shortcuts[key][0]}</span><kbd>{printBinding(bindings[key])}</kbd>
       {recording === key ? <button autoFocus className="muted-button" onKeyDown={event => {

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { Cable, Check, CircleHelp, Cloud, Code2, Download, FolderOpen, HardDrive, Keyboard, KeyRound, Minimize2, Plus, Search, Settings2, TerminalSquare, Trash2, X } from 'lucide-react'
+import { Cable, Check, CircleHelp, Cloud, Download, FolderOpen, HardDrive, Keyboard, KeyRound, Minimize2, Plus, Search, Settings2, TerminalSquare, Trash2, X } from 'lucide-react'
 import { localShellSchema, shellLabels, type DesktopApi, type Host, type HostInput, type ImportedTheme, type ImportSource, type LocalShell, type QuickCommand, type Resources, type Secret, type TermiusHost, type TermiusView, type Workspace } from '../shared/api'
 import { TerminalPane, cleanError, type Tab, type TermControl } from './terminal'
 import { importedColors, themes } from './themes'
@@ -8,6 +8,7 @@ import { DiagnosticView, HostMonitor, SystemView, diagnosticTitles, useHostStats
 import { ResourcesDialog } from './resources'
 import { TermiusDialog } from './termius'
 import { ConnectionManager, QuickConnect } from './connections'
+import { CommandBar, workbenchFocused, type CommandBarControl } from './command-bar'
 import { loadBindings, mouseActions, readMouseAction, readShortcut, ShortcutDialog, tabShortcutNumber, type MouseAction } from './terminal-input'
 
 declare global { interface Window { workbench: DesktopApi } }
@@ -72,6 +73,8 @@ export function App() {
   const [size, setSize] = useState(() => Math.max(10, Math.min(25, Number(localStorage.getItem('font-size')) || 14)))
   const [editing, setEditing] = useState<FileOpen>()
   const terms = useRef(new Map<string, TermControl>())
+  const composer = useRef<CommandBarControl>(null)
+  const commandGesture = useRef<{ pressed?: string; previousCtrl?: number; tabId?: string }>({})
   const tabs = pages.filter(isTerminal)
   const selectedPage = pages.find(item => item.id === active) ?? pages[0]
   const tab = isTerminal(selectedPage) ? selectedPage : undefined
@@ -178,8 +181,25 @@ export function App() {
   const toggleFullScreen = () => { void api().toggleFullScreen().then(setFullscreen).catch(message) }
 
   useEffect(() => {
+    const resetGesture = () => { commandGesture.current = {} }
+    const eligible = (event: KeyboardEvent) => workbenchFocused() && !event.isComposing && !event.getModifierState('AltGraph') &&
+      !dialog && !editing && !document.querySelector('dialog[open]')
+    const inCommandArea = (event: KeyboardEvent) => !!tab && (event.target === document.body ||
+      (event.target instanceof HTMLElement && !!event.target.closest('.terminal-mount, .composer')))
+
     function onKey(event: KeyboardEvent) {
-      if (event.isComposing || event.getModifierState('AltGraph') || dialog || editing || document.querySelector('dialog[open]')) return
+      if (!eligible(event)) { resetGesture(); return }
+      const modifier = event.code === 'AltLeft' || event.code === 'AltRight' || event.code === 'ControlLeft' || event.code === 'ControlRight'
+      if (modifier && inCommandArea(event) && !event.shiftKey && !event.metaKey && !(event.ctrlKey && event.altKey)) {
+        if (event.altKey) event.preventDefault()
+        if (!event.repeat) {
+          const gesture = commandGesture.current
+          commandGesture.current = { pressed: gesture.pressed ? undefined : event.code, tabId: tab?.id,
+            previousCtrl: event.ctrlKey && gesture.tabId === tab?.id ? gesture.previousCtrl : undefined }
+        }
+        return
+      }
+      resetGesture()
       const target = event.target instanceof HTMLElement ? event.target : undefined
       const inTerminal = target?.closest('.terminal-pane') || target === document.body
       const shortcut = readShortcut(event, bindings)
@@ -206,8 +226,29 @@ export function App() {
         else void control(tab.id)?.[shortcut]().catch(message)
       }
     }
+    function onKeyUp(event: KeyboardEvent) {
+      const gesture = commandGesture.current
+      if (event.code !== gesture.pressed) return
+      resetGesture()
+      if (!eligible(event) || !inCommandArea(event) || gesture.tabId !== tab?.id ||
+        event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
+      if (event.code.startsWith('Alt')) {
+        event.preventDefault()
+        composer.current?.toggleHistory()
+      } else {
+        const now = performance.now()
+        if (gesture.previousCtrl !== undefined && now - gesture.previousCtrl <= 400) composer.current?.toggleFocus()
+        else commandGesture.current = { previousCtrl: now, tabId: tab?.id }
+      }
+    }
     window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
+    window.addEventListener('keyup', onKeyUp, true)
+    window.addEventListener('blur', resetGesture)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('keyup', onKeyUp, true)
+      window.removeEventListener('blur', resetGesture)
+    }
   })
 
   function close(id: string) {
@@ -242,12 +283,12 @@ export function App() {
     setNotice({ type: 'success', text: `已导入 ${result.added} 个连接，跳过 ${result.skipped} 项。` })
   }
 
-  function sendCommand(command: string) {
+  function sendCommand(command: string, returnFocus = true) {
     if (!tab || tab.status !== 'ready' || !command.trim()) return
     api().sessionData(tab.id, command + '\r')
     void api().recordCommand(command).then(refresh).catch(message)
     setInput('')
-    control(tab.id)?.focus()
+    if (returnFocus) control(tab.id)?.focus()
   }
 
   return <div className={fullscreen ? 'app terminal-fullscreen' : 'app'}>
@@ -305,13 +346,11 @@ export function App() {
             </div>
           })}
         </div>
-        {tab && <form className="composer" onSubmit={event => { event.preventDefault(); sendCommand(input) }}>
-          <Code2 size={18} />
-          <input aria-label="命令输入" value={input} onChange={event => setInput(event.target.value)} list="command-history"
-            placeholder={tab?.status === 'ready' ? '输入命令，回车发送并保存到历史' : '连接后可在这里输入命令'} disabled={tab?.status !== 'ready'} />
-          <datalist id="command-history">{workspace.history.slice(0, 60).map(command => <option key={command} value={command} />)}</datalist>
-          <button className="muted-button" disabled={!input.trim() || tab?.status !== 'ready'} type="submit">发送 <span className="shortcut">↵</span></button>
-        </form>}
+        {tab && <CommandBar key={tab.id} ref={composer} tab={tab} cwd={cwd[tab.id]} value={input} onChange={setInput} onSend={sendCommand}
+          history={workspace.history} quick={workspace.commands} onTerminalFocus={() => control(tab.id)?.focus()}
+          onCopy={() => { void control(tab.id)?.copy().catch(message) }} onPaste={() => { void control(tab.id)?.paste().catch(message) }}
+          onFind={() => setSearch(value => !value)} onSettings={() => setDialog({ kind: 'settings' })} onBottom={() => control(tab.id)?.scrollToBottom()}
+          onFullscreen={toggleFullScreen} fullscreen={fullscreen} searching={search} />}
         {inspector && owner && <>
           <div className="dock-handle" hidden={!tab} role="separator" aria-label="调整工具面板高度" aria-orientation="horizontal"
             aria-valuemin={24} aria-valuemax={64} aria-valuenow={dockHeight} tabIndex={0}

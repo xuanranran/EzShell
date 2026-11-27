@@ -139,6 +139,7 @@ export interface DesktopApi {
   toggleFullScreen(): Promise<boolean>
   onTransfer(listener: (event: Transfer) => void): () => void
   directory(id: string, path: string): Promise<Directory>
+  completePath(id: string, parent: string, prefix: string, cwd?: string): Promise<{ name: string; directory: boolean }[]>
   readFile(id: string, path: string): Promise<FileEdit>
   writeFile(id: string, file: FileEdit): Promise<void>
   mkdir(id: string, parent: string, name: string): Promise<void>

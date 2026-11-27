@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { createServer as httpServer } from 'node:http'
 import { connect as tcpConnect, createServer as tcpServer, type AddressInfo, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -71,7 +71,7 @@ function fixture(key: string | Buffer, mountGate = Promise.resolve()) {
           const status = utils.sftp.STATUS_CODE
           let listed = false
           sftp.on('REALPATH', id => sftp.name(id, [{ filename: '/fixture', longname: '/fixture', attrs: { mode: 0o040755, uid: 0, gid: 0, size: 0, atime: 1, mtime: 1 } }]))
-          sftp.on('OPENDIR', id => sftp.handle(id, Buffer.from('dir')))
+          sftp.on('OPENDIR', id => { listed = false; sftp.handle(id, Buffer.from('dir')) })
           sftp.on('READDIR', id => {
             if (listed) { sftp.status(id, status.EOF); return }
             listed = true
@@ -118,6 +118,8 @@ test('opens SSH, lists SFTP files and samples live health while file system stat
   assert.deepEqual(await service.directory(id, '.'), {
     path: '/fixture', entries: [{ name: 'hello.txt', size: 12, kind: 'file', modified: 1000, mode: fileMode, user: 'fixture', group: 'staff' }],
   })
+  assert.deepEqual(await service.completePath(id, './', 'hel', '/fixture'), [{ name: 'hello.txt', directory: false }])
+  assert.deepEqual(await service.completePath(id, '', 'absent'), [])
   assert.equal(trusted, 1)
   const stats = await service.stats(id)
   assert.equal(stats.uptime, '3 天')
@@ -154,6 +156,7 @@ test('opens SSH, lists SFTP files and samples live health while file system stat
   assert.equal(routes[0].text, 'local 127.0.0.0/8 dev lo')
   assert.ok(events.some(e => e.kind === 'status' && e.status === 'ready'))
   service.close(id)
+  assert.deepEqual(await service.completePath(id, '', 'hel'), [])
 })
 
 test('verifies a changed SSH host key before replacing the saved fingerprint', { timeout: 25000 }, async t => {
@@ -278,6 +281,8 @@ test('runs a local shell through a PTY', { timeout: 15000 }, async t => {
   t.after(() => service.closeAll())
   const id = randomUUID()
   await service.create({ id, cols: 100, rows: 25 })
+  await mkdir(path.join(root, 'Completion Folder'))
+  assert.deepEqual(await service.completePath(id, '', 'Comp', root), [{ name: 'Completion Folder', directory: true }])
   service.write(id, (process.platform === 'win32'
     ? "Write-Output ('WORKBENCH' + '-PTY-OK')"
     : "printf 'WORKBENCH%s\\n' '-PTY-OK'") + '\r')

@@ -8,7 +8,7 @@ import type { LocalShell, Secret } from '../shared/api'
 import type { MouseAction } from './terminal-input'
 
 export type Tab = { id: string; title: string; hostId?: string; termiusHostId?: string; address?: string; viaRelay?: boolean; detail: string; localShell?: LocalShell; secret?: Secret; status: 'opening' | 'ready' | 'closed' | 'error' }
-export type TermControl = { write(data: Uint8Array | string): void; focus(): void; copy(): Promise<void>; paste(): Promise<void> }
+export type TermControl = { write(data: Uint8Array | string): void; focus(): void; copy(): Promise<void>; paste(): Promise<void>; scrollToBottom(): void }
 
 export const TerminalPane = forwardRef<TermControl, {
   tab: Tab; active: boolean; theme: ITheme; size: number; search: boolean; onSearchClose(): void;
@@ -28,7 +28,8 @@ export const TerminalPane = forwardRef<TermControl, {
     const text = await window.workbench.readTerminalClipboard()
     if (text) term.current?.paste(text)
   }
-  useImperativeHandle(ref, () => ({ write: data => term.current?.write(data), focus: () => term.current?.focus(), copy: () => copy(), paste }), [tab.status])
+  useImperativeHandle(ref, () => ({ write: data => term.current?.write(data), focus: () => term.current?.focus(), copy: () => copy(), paste,
+    scrollToBottom: () => term.current?.scrollToBottom() }), [tab.status])
   useEffect(() => {
     if (!mount.current) return
     const { tab, theme, size, onCwd, onError } = initial.current
