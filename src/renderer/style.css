@@ -57,7 +57,6 @@ h1, h2, p { margin: 0 }
 .sidebar, .inspector { min-width: 0; min-height: 0; background: var(--sidebar); display: flex; flex-direction: column }
 .sidebar { border-right: 1px solid var(--line) }
 .inspector { height: 100% }
-.connection-launcher { align-self: stretch; width: 40px; height: auto; border-radius: 0; margin-right: 4px; border-right: 1px solid var(--line); color: var(--accent) }
 .connection-profiles { max-height: 45vh; min-height: 62px; border: 1px solid var(--line); border-radius: 6px; background: var(--sidebar) }
 .icon-button { width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); flex-shrink: 0 }
 .icon-button:not(:disabled):hover, .text-button:not(:disabled):hover, .toggled { background: var(--surface); color: var(--text) }
@@ -85,7 +84,9 @@ h1, h2, p { margin: 0 }
 .session-dot.opening { background: #eab86e }
 .session-dot.error { background: #ed8b88 }
 .primary { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.tab-row { display: flex; align-items: center; gap: 4px; min-height: 40px; padding: 0 7px; background: #121212; border-bottom: 1px solid var(--line); min-width: 0 }
+.tab-row { display: flex; flex: 0 0 34px; align-items: center; gap: 4px; min-width: 0; padding: 0 7px 0 0; background: #121212; border-bottom: 1px solid var(--line) }
+.tab-row > .connection-launcher { align-self: stretch; display: grid; place-items: center; width: 39px; height: auto; padding: 0; border-radius: 0; border-right: 1px solid var(--line); color: var(--accent) }
+.tab-row > .icon-button:not(.connection-launcher) { width: 27px; height: 27px }
 .tabs { display: flex; height: 100%; min-width: 0; flex: 1; overflow-x: auto; scrollbar-width: thin }
 .tab-placeholder { display: flex; align-items: center; gap: 8px; padding: 0 12px; color: #c5c5c5 }
 .session-tab { position: relative; display: flex; align-items: center; min-width: 116px; max-width: 215px; border-right: 1px solid var(--line); }
@@ -102,10 +103,15 @@ h1, h2, p { margin: 0 }
 .dock-handle[hidden], .tool-dock[hidden] { display: none }
 .diagnostic-closed { margin: 16px; color: var(--muted) }
 .tool-dock { flex: 0 0 auto; min-height: 120px; min-width: 0; }
-.dock-handle { height: 7px; flex: 0 0 7px; display: grid; place-items: center; cursor: ns-resize; touch-action: none; background: #131313; border-top: 1px solid var(--line) }
+.dock-handle { height: 6px; flex: 0 0 6px; display: grid; place-items: center; cursor: ns-resize; touch-action: none; background: #131313; border-top: 1px solid var(--line) }
 .dock-handle span { width: 32px; height: 2px; border-radius: 5px; background: #626262 }
 .dock-handle:hover span, .dock-handle:focus-visible span { background: var(--accent) }
-.host-monitor, .monitor-idle { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; padding: 4px 9px 10px }
+.host-monitor, .monitor-idle { flex: 1; min-height: 0; padding: 4px 9px 10px }
+.host-monitor { overflow: auto; scrollbar-gutter: stable }
+.host-monitor::-webkit-scrollbar { width: 9px }
+.host-monitor::-webkit-scrollbar-track { background: #171513; border-left: 1px solid var(--line) }
+.host-monitor::-webkit-scrollbar-thumb { background: #68574c; border: 2px solid #171513; border-radius: 5px }
+.host-monitor::-webkit-scrollbar-thumb:hover { background: #9a7a66 }
 .monitor-endpoint { display: flex; gap: 6px; align-items: center; min-height: 32px }
 .monitor-endpoint .monitor-copy { padding: 2px 4px; font-size: 11px }
 .host-address { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
@@ -291,12 +297,13 @@ h1, h2, p { margin: 0 }
 .terminal-search span { font-size: 11px }
 .terminal-ended { background: #252122; color: #e0c3be; margin: 3px 9px 0 0; padding: 5px 8px; border-radius: 5px }
 .terminal-ended button { color: var(--accent); padding: 3px 5px }
-.composer { display: flex; align-items: center; padding: 7px 10px; gap: 8px; border-top: 1px solid var(--line); background: #121212; color: #b2b2b2 }
-.composer input { background: #0b0b0b; border-color: #303030; font-family: var(--mono) }
-.composer button { flex-shrink: 0 }
+.composer { display: flex; align-items: center; padding: 3px 8px; gap: 6px; border-top: 1px solid var(--line); background: #121212; color: #b2b2b2 }
+.composer > svg { width: 15px; height: 15px }
+.composer input { flex: 0 1 66.667%; height: 26px; padding: 3px 8px; background: #0b0b0b; border-color: #303030; font-family: var(--mono) }
+.composer button { flex-shrink: 0; height: 26px; padding: 3px 8px }
 .shortcut { margin-left: 4px; color: var(--quiet); font-weight: 400 }
-.inspector-tabs { display: flex; border-bottom: 1px solid var(--line); height: 34px; flex-shrink: 0; padding: 0 8px; background: var(--surface); }
-.inspector-tabs button { border-radius: 0; min-width: 92px; color: #a9a9a9; display: flex; align-items: center; justify-content: center; gap: 6px; border-bottom: 2px solid transparent }
+.inspector-tabs { display: flex; border-bottom: 1px solid var(--line); height: 29px; flex-shrink: 0; padding: 0 7px; background: var(--surface) }
+.inspector-tabs button { border-radius: 0; min-width: 83px; color: #a9a9a9; display: flex; align-items: center; justify-content: center; gap: 6px; border-bottom: 2px solid transparent }
 .inspector-tabs button:hover { background: #212121 }
 .inspector-tabs button.selected { color: var(--text); border-bottom-color: var(--accent) }
 .inspector-tabs button.selected svg { color: var(--accent) }
@@ -316,11 +323,12 @@ h1, h2, p { margin: 0 }
 .row-text small { color: var(--quiet); margin-top: 2px }
 .history-command { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; margin-bottom: 3px; padding: 5px; color: var(--muted) }
 .history-command:hover { background: var(--surface); color: var(--text) }
-.files-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; padding: 8px 8px 6px }
-.file-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.files-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 5px; padding: 6px 8px }
+.file-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 5px }
 .file-tools .remote-path { flex: 1; min-width: 120px }
 .file-tools .remote-filter { width: 130px }
-.file-tools .remote-path input, .file-tools .remote-filter input { padding-block: 5px }
+.file-tools .remote-path input, .file-tools .remote-filter input { padding-block: 4px }
+.file-tools .icon-button { width: 26px; height: 26px }
 .pane-toolbar { display: flex; gap: 3px }
 .remote-path, .remote-filter { padding: 0 6px; flex-shrink: 0 }
 .follow { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted) }
