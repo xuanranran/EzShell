@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Activity, ArrowDownToLine, ArrowUp, ArrowUpToLine, Cable, File, FileText, Folder, FolderPlus, History, SquareTerminal, Pencil, Play, Plus, RefreshCw, Search, Trash2 } from 'lucide-react'
-import type { Directory, FileEdit, FileEntry, Forward, HostStats, QuickCommand, Transfer } from '../shared/api'
+import type { Diagnostic, DiagnosticSection, Directory, FileEdit, FileEntry, Forward, HostStats, QuickCommand, Transfer } from '../shared/api'
 import { Modal } from './app'
-import type { Tab } from './terminal'
+import { cleanError, type Tab } from './terminal'
 
 export type FileOpen = FileEdit & { id: string }
 type Panel = 'files' | 'commands' | 'forward'
@@ -26,7 +26,7 @@ export function Inspector({ tab, cwd, commands, history, onProblem, onRun, onFil
       <button className={panel === 'commands' ? 'selected' : ''} onClick={() => setPanel('commands')}><SquareTerminal size={15} /> 命令</button>
       <button className={panel === 'forward' ? 'selected' : ''} onClick={() => setPanel('forward')}><Cable size={15} /> 转发</button>
     </nav>
-    {panel === 'files' && (ssh ? <Files id={ssh} cwd={cwd} onProblem={onProblem} onEdit={onEdit} />
+    {panel === 'files' && (ssh ? <Files key={ssh} id={ssh} cwd={cwd} onProblem={onProblem} onEdit={onEdit} />
       : <PanelEmpty icon={<Folder size={25} />} title="远程文件" detail="连接 SSH 后浏览文件、传输和编辑。" />)}
     {panel === 'commands' && <div className="pane-content command-pane">
       <div className="pane-heading"><h2>快捷命令</h2><button className="icon-button" title="添加快捷命令" onClick={() => onCommand()}><Plus size={16} /></button></div>
@@ -41,9 +41,92 @@ export function Inspector({ tab, cwd, commands, history, onProblem, onRun, onFil
       {!history.length && <p className="muted">通过命令栏发送的命令会显示在这里。</p>}
       {history.slice(0, 60).map(command => <button key={command} className="history-command mono" title={command} onClick={() => onFill(command)}>{command}</button>)}
     </div>}
-    {panel === 'forward' && (ssh ? <ForwardPanel id={ssh} onProblem={onProblem} />
-      : <PanelEmpty icon={<Cable size={25} />} title="SSH 工具" detail="连接 SSH 后管理端口转发和查看主机指标。" />)}
+    {panel === 'forward' && (ssh ? <ForwardPanel key={ssh} id={ssh} onProblem={onProblem} />
+      : <PanelEmpty icon={<Cable size={25} />} title="SSH 工具" detail="连接 SSH 后管理端口转发。" />)}
   </aside>
+}
+
+export const diagnosticTitles = { system: '系统信息', network: '网络', routes: '路由' }
+type DiagnosticPane = keyof typeof diagnosticTitles
+
+export function HostMonitor({ id, detail, selected, onOpen }: { id: string; detail: string; selected?: DiagnosticPane; onOpen(value: DiagnosticPane): void }) {
+  const [info, setInfo] = useState<HostStats>()
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const running = useRef(false)
+  const refresh = async () => {
+    if (running.current) return
+    running.current = true
+    setBusy(true)
+    setFailed(false)
+    try { setInfo(await api().stats(id)) }
+    catch { setFailed(true) }
+    finally { running.current = false; setBusy(false) }
+  }
+  useEffect(() => {
+    void refresh()
+    const interval = setInterval(refresh, 10000)
+    return () => clearInterval(interval)
+  }, [id])
+  return <section className="host-monitor" aria-label="当前主机">
+    <div className="pane-heading"><h2><Activity size={15} /> 主机状态</h2>
+      <button className="icon-button" title="获取主机指标" disabled={busy} onClick={() => void refresh()}><RefreshCw size={14} /></button>
+    </div>
+    <p className="mono host-address" title={detail}>{detail}</p>
+    <div className="diagnostic-launchers">{(Object.keys(diagnosticTitles) as DiagnosticPane[]).map(value =>
+      <button className={selected === value ? 'selected' : ''} key={value} aria-pressed={selected === value} onClick={() => onOpen(value)}>{diagnosticTitles[value]}</button>)}</div>
+    {failed && <p className="muted">主机指标暂不可用。</p>}
+    {info && <dl className="stats">
+      <Metric label="CPU" value={info.cpu} />
+      <Metric label="内存" value={info.memoryPercent} detail={info.memory} />
+      <Metric label="交换" value={info.swapPercent} detail={info.swap} />
+      <div><dt>根磁盘</dt><dd>{info.disk || '—'}</dd></div>
+      <div><dt>负载</dt><dd>{info.load || '—'}</dd></div>
+      <div><dt>运行</dt><dd>{info.uptime || '—'}</dd></div>
+    </dl>}
+  </section>
+}
+
+function Metric({ label, value, detail }: { label: string; value?: number; detail?: string }) {
+  return <div><dt>{label}</dt><dd className="metric">
+    {value !== undefined && <progress value={value} max={100} aria-label={label} />}
+    <span>{value === undefined ? '—' : `${value}%`}{detail && <small>{detail}</small>}</span>
+  </dd></div>
+}
+
+export function DiagnosticView({ id, kind }: { id: string; kind: DiagnosticPane }) {
+  const [report, setReport] = useState<DiagnosticSection[]>()
+  const [trace, setTrace] = useState<DiagnosticSection[]>()
+  const [busy, setBusy] = useState(true)
+  const [tracing, setTracing] = useState(false)
+  const [error, setError] = useState('')
+  const reload = async (requested: Diagnostic) => {
+    const tracingNow = requested === 'trace'
+    const progress = tracingNow ? setTracing : setBusy
+    progress(true)
+    setError('')
+    try {
+      const data = await api().diagnostic(id, requested)
+      if (tracingNow) setTrace(data)
+      else setReport(data)
+    } catch (error) { setError(cleanError(error)) }
+    finally { progress(false) }
+  }
+  useEffect(() => { void reload(kind) }, [id, kind])
+  return <section className="diagnostic-view" aria-label={diagnosticTitles[kind]}>
+    <header><h2>{diagnosticTitles[kind]}</h2>
+      <button className="muted-button" disabled={busy} onClick={() => void reload(kind)}><RefreshCw size={14} /> 刷新</button>
+      {kind === 'routes' && <button className="muted-button" disabled={tracing} onClick={() => void reload('trace')}>{tracing ? '追踪中…' : '从本机追踪'}</button>}
+    </header>
+    {error && <p className="field-error" role="alert">{error}</p>}
+    {busy && !report && <p className="muted" role="status">正在读取远程主机…</p>}
+    {[...(trace ?? []), ...(report ?? [])].map(section => <div className="diagnostic-section" key={section.title}>
+      <h3>{section.title}</h3>
+      {section.columns ? <table><thead><tr>{section.columns.map(column => <th scope="col" key={column}>{column}</th>)}</tr></thead>
+        <tbody>{section.rows?.map((row, i) => <tr key={i}>{row.map((cell, j) => <td key={j}>{cell}</td>)}</tr>)}</tbody>
+      </table> : <pre className="mono">{section.text}</pre>}
+    </div>)}
+  </section>
 }
 
 function PanelEmpty({ icon, title, detail }: { icon: React.ReactNode; title: string; detail: string }) {
@@ -102,7 +185,9 @@ function Files({ id, cwd, onProblem, onEdit }: {
   }
 
   return <div className="files-pane">
-    <div className="pane-toolbar">
+    <div className="file-tools"><form className="remote-path" onSubmit={event => { event.preventDefault(); void enter(typed) }}>
+      <Folder size={14} /><input className="mono" aria-label="远程目录" value={typed} onChange={event => setTyped(event.target.value)} />
+    </form><div className="pane-toolbar">
       <button className="icon-button" title="上级目录" disabled={!current || current === '/' || busy} onClick={() => current && enter(parent(current))}><ArrowUp size={15} /></button>
       <button className="icon-button" title="刷新目录" onClick={() => enter(current || typed)} disabled={busy}><RefreshCw size={14} /></button>
       <button className="icon-button" title="上传文件" disabled={!current || busy} onClick={() => current &&
@@ -112,14 +197,13 @@ function Files({ id, cwd, onProblem, onEdit }: {
       <button className="icon-button" title="重命名选中项" disabled={!selected} onClick={() => selected && (setName(selected.name), setAction({ kind: 'rename', entry: selected }))}><Pencil size={13} /></button>
       <button className="icon-button" title="删除选中项" disabled={!selected} onClick={() => selected && setAction({ kind: 'delete', entry: selected })}><Trash2 size={14} /></button>
     </div>
-    <form className="remote-path" onSubmit={event => { event.preventDefault(); void enter(typed) }}>
-      <Folder size={14} /><input className="mono" aria-label="远程目录" value={typed} onChange={event => setTyped(event.target.value)} />
-    </form>
     <label className="remote-filter"><Search size={14} /><input placeholder="筛选文件" aria-label="筛选文件" value={search} onChange={event => setSearch(event.target.value)} /></label>
     <label className="follow"><input type="checkbox" checked={following} onChange={event => setFollowing(event.target.checked)} />跟随终端目录</label>
+    </div>
     {loadError && <p className="muted file-note">目录读取失败。查看错误提示或重试。</p>}
     {!loadError && !busy && directory?.entries.length === 0 && <p className="muted file-note">目录为空。</p>}
     <div className="file-list">
+      <div className="file-columns" aria-hidden="true"><span>名称</span><span>大小</span><span>修改时间</span></div>
       {directory?.entries.filter(entry => entry.name.toLowerCase().includes(search.toLowerCase())).map(entry => (
         <button className={selected?.name === entry.name ? 'file-entry selected' : 'file-entry'} title={entry.name} key={entry.name}
           onClick={() => setSelected(entry)} onDoubleClick={() => {
@@ -132,8 +216,9 @@ function Files({ id, cwd, onProblem, onEdit }: {
             if (entry.kind === 'directory' || entry.kind === 'link') void enter(join(current, entry.name))
             else edit(entry)
           }}>
-          {entry.kind === 'directory' ? <Folder size={15} /> : entry.kind === 'link' ? <Cable size={15} /> : <File size={15} />}
-          <span>{entry.name}</span><small>{entry.kind === 'file' ? bytes(entry.size) : ''}</small>
+          <span className="file-name">{entry.kind === 'directory' ? <Folder size={15} /> : entry.kind === 'link' ? <Cable size={15} /> : <File size={15} />}
+            <span>{entry.name}</span></span><small>{entry.kind === 'file' ? bytes(entry.size) : '—'}</small>
+          <small>{entry.modified > 0 ? new Date(entry.modified).toLocaleString('zh-CN', { hour12: false }) : '—'}</small>
         </button>
       ))}
     </div>
@@ -167,7 +252,6 @@ function bytes(size: number) {
 
 function ForwardPanel({ id, onProblem }: { id: string; onProblem(error: unknown): void }) {
   const [forwards, setForwards] = useState<Forward[]>([])
-  const [info, setInfo] = useState<HostStats>()
   const [port, setPort] = useState('')
   const [target, setTarget] = useState('127.0.0.1')
   const [targetPort, setTargetPort] = useState('')
@@ -189,15 +273,5 @@ function ForwardPanel({ id, onProblem }: { id: string; onProblem(error: unknown)
       <span className="row-text mono"><span>{forward.address}:{forward.port}</span><small>→ {forward.target}:{forward.targetPort}</small></span>
       <button className="icon-button" title="移除转发" onClick={() => api().removeForward(id, forward.id).then(refresh).catch(onProblem)}><Trash2 size={14} /></button>
     </div>)}
-    <div className="pane-heading secondary-heading"><h2><Activity size={15} /> Linux 主机指标</h2>
-      <button className="icon-button" title="获取主机指标" onClick={() => api().stats(id).then(setInfo).catch(onProblem)}><RefreshCw size={14} /></button>
-    </div>
-    {!info ? <p className="muted">手动获取当前连接的内存、磁盘和负载。</p>
-      : <dl className="stats">
-        <div><dt>内存</dt><dd>{info.memory || '—'}</dd></div>
-        <div><dt>根磁盘</dt><dd>{info.disk || '—'}</dd></div>
-        <div><dt>负载</dt><dd>{info.load || '—'}</dd></div>
-        <div><dt>运行状态</dt><dd>{info.uptime || '—'}</dd></div>
-      </dl>}
   </div>
 }

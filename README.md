@@ -15,9 +15,17 @@
 
 ## 从 FinalShell 迁移
 
-在官方 FinalShell 内登录并完成云同步。打开 Shell Workbench 后，选择「云端迁移」或连接侧栏的导入按钮，选择 FinalShell 的安装目录或其 *conn* 目录。导入读取 SSH 主机及分组，再按连接信息合并。应用内可在导入后选择私钥文件或输入 SSH 密码。
+连接侧栏的「导入连接」会在常用目录检测 FinalShell 并显示可导入的 SSH 连接。也可以浏览到安装目录、*conn* 目录，或打开 Workbench JSON 备份。导入按主机、端口、用户名、分组和名称合并。
 
-FinalShell 的服务说明见 [官方云同步说明](https://www.hostbuf.com/t/1081.html)。直接登录 FinalShell 服务的集成需要验证服务端授权及兼容性。
+「FinalShell 云同步」使用账号密码登录，通过独立的同步密码在本机解密备份，合并 SSH 连接及分组、快捷命令和命令历史。同步只读取云端数据，不保存账号密码或同步密码。私钥、SSH 密码和代理凭据在 Workbench 中单独配置。客户端协议已通过 FinalShell 4.6.5 合成样本验证。 [官方云同步说明](https://www.hostbuf.com/t/1081.html)
+
+## 终端与连接工具
+
+- 设置可预览 ANSI 配色，包含内置方案以及自动检测到的本机 FinalShell 模板。Termius Dark 和 Light 来自公开的 iTerm2 Color Schemes 配色。 [配色来源](https://github.com/mbadolato/iTerm2-Color-Schemes/pull/915)
+- 本地终端可选择系统上找到的 Shell。SSH 连接可使用服务器默认 Shell 或指定 Bash、Zsh、Fish、sh 或 ash。
+- SSH 左栏显示主机指标，并提供系统信息、网络监听端口、路由表与本机路由追踪。详细结果取决于远程系统可用的命令与权限。
+- 密钥管理可导入本机私钥、生成 Ed25519 密钥和复制公钥。SSH 首跳可使用已保存的 SOCKS5 或 HTTP CONNECT 代理。
+- 远程文本编辑器使用 CodeMirror 6，支持行号、语法高亮、搜索和 Ctrl+S 保存。
 
 ## 开发与构建
 

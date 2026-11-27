@@ -5,13 +5,18 @@ import path from 'node:path'
 import { homedir } from 'node:os'
 import { Client, type ClientChannel, type ConnectConfig, type FileEntryWithStats, type SFTPWrapper } from 'ssh2'
 import { spawn, type IPty } from 'node-pty'
-import type { Directory, FileEdit, Forward, Host, HostStats, Secret, SessionEvent, SessionRequest, Transfer } from '../shared/api'
+import type { Diagnostic, Directory, FileEdit, Forward, Host, HostStats, Secret, SessionEvent, SessionRequest, Transfer } from '../shared/api'
 import { checksum, Store } from './store'
+import { readPrivateKey } from './keys'
+import { localProgram } from './local-shells'
+import { proxySocket } from './proxy'
+import { diagnosticReport, measureHost, traceRoute } from './diagnostics'
 
 const maxText = 1024 * 1024
 type ActiveForward = { info: Forward; server: Server; sockets: Set<Socket> }
 type Session = {
   id: string; phase: 'opening' | 'ready' | 'closed'; stream?: ClientChannel; terminal?: IPty
+  host?: Host; abort: AbortController
   clients: Client[]; forwarders: Map<string, ActiveForward>; sftp?: Promise<SFTPWrapper>
 }
 type TrustRequest = { host: Host; fingerprint: string }
@@ -25,16 +30,19 @@ export class Sessions {
     private readonly confirm: (request: TrustRequest) => Promise<boolean>,
     private readonly publish: (event: SessionEvent) => void,
     private readonly progress: (event: Transfer) => void,
+    private readonly loadProxySecret: (id: string) => Promise<string | undefined> = async () => undefined,
   ) {}
 
   async create(request: SessionRequest) {
     if (this.running.has(request.id)) throw new Error('会话 ID 已被占用。')
     if (this.running.size >= 48) throw new Error('已达到会话数量上限。')
-    const session: Session = { id: request.id, phase: 'opening', clients: [], forwarders: new Map() }
+    const session: Session = { id: request.id, phase: 'opening', clients: [], forwarders: new Map(), abort: new AbortController() }
     this.running.set(session.id, session)
     try {
-      if (request.hostId) await this.openSsh(session, this.store.host(request.hostId), request)
-      else this.openLocal(session, request)
+      if (request.hostId) {
+        session.host = this.store.host(request.hostId)
+        await this.openSsh(session, session.host, request)
+      } else await this.openLocal(session, request)
       this.requireOpen(session)
       session.phase = 'ready'
       this.publish({ id: session.id, kind: 'status', status: 'ready' })
@@ -44,11 +52,10 @@ export class Sessions {
     }
   }
 
-  private openLocal(session: Session, { cols, rows }: SessionRequest) {
-    const executable = process.platform === 'win32'
-      ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-      : process.env.SHELL || '/bin/sh'
-    const terminal = spawn(executable, process.platform === 'win32' ? ['-NoLogo'] : [], {
+  private async openLocal(session: Session, { cols, rows, localShell }: SessionRequest) {
+    const { executable, args } = await localProgram(localShell)
+    this.requireOpen(session)
+    const terminal = spawn(executable, args, {
       name: 'xterm-256color', cols, rows, cwd: homedir(), env: process.env,
     })
     session.terminal = terminal
@@ -68,10 +75,13 @@ export class Sessions {
     }
     const client = await this.connect(session, host, request.secret, proxy)
     const stream = await new Promise<ClientChannel>((resolve, reject) => {
-      client.shell({ term: 'xterm-256color', cols: request.cols, rows: request.rows }, (error, channel) => {
+      const pty = { term: 'xterm-256color', cols: request.cols, rows: request.rows }
+      const complete = (error: Error | undefined, channel: ClientChannel) => {
         if (error) reject(error)
         else resolve(channel)
-      })
+      }
+      if (host.shell) client.exec(`exec ${host.shell} -l`, { pty }, complete)
+      else client.shell(pty, complete)
     })
     this.requireOpen(session)
     session.stream = stream
@@ -85,7 +95,7 @@ export class Sessions {
   private async connect(session: Session, host: Host, override?: Secret, sock?: ClientChannel) {
     const secret = { ...await this.loadSecret(host.id), ...override }
     const config: ConnectConfig = {
-      host: host.host, port: host.port, username: host.username, sock, readyTimeout: 20000,
+      host: host.host, port: host.port, username: host.username, readyTimeout: 20000,
       keepaliveInterval: 15000, keepaliveCountMax: 3,
     }
     if (host.auth === 'password') {
@@ -96,11 +106,16 @@ export class Sessions {
       config.agent = process.env.SSH_AUTH_SOCK || (process.platform === 'win32' ? '\\\\.\\pipe\\openssh-ssh-agent' : undefined)
       if (!config.agent) throw new Error('没有找到 SSH Agent。')
     } else {
-      if (!host.keyPath) throw new Error('请先为该连接选择 SSH 私钥文件。')
-      if ((await stat(host.keyPath)).size > 1024 * 1024) throw new Error('私钥文件过大。')
-      config.privateKey = await readFile(host.keyPath)
+      const keyPath = host.keyId ? this.store.key(host.keyId).path : host.keyPath
+      if (!keyPath) throw new Error('请先为该连接选择 SSH 私钥文件。')
+      config.privateKey = await readPrivateKey(keyPath)
       config.passphrase = secret.passphrase
     }
+    this.requireOpen(session)
+    if (host.proxyId && !sock) {
+      config.sock = await proxySocket(this.store.proxy(host.proxyId), await this.loadProxySecret(host.proxyId), host.host, host.port)
+      if (session.phase === 'closed') config.sock.destroy()
+    } else config.sock = sock
     this.requireOpen(session)
     const endpoint = JSON.stringify([host.host.toLowerCase(), host.port])
     let verifyError: string | undefined
@@ -173,6 +188,7 @@ export class Sessions {
   private finish(session: Session, error?: string) {
     if (session.phase === 'closed') return
     session.phase = 'closed'
+    session.abort.abort()
     this.running.delete(session.id)
     for (const forward of session.forwarders.values()) this.stopForward(forward)
     session.forwarders.clear()
@@ -300,27 +316,14 @@ export class Sessions {
   }
 
   async stats(id: string): Promise<HostStats> {
-    const { client } = this.ssh(id)
-    const command = 'LC_ALL=C; export LC_ALL; printf "UP "; uptime 2>/dev/null; printf "MEM "; free -m 2>/dev/null | sed -n "2p"; printf "DISK "; df -Ph / 2>/dev/null | sed -n "2p"; printf "CPU "; head -n 1 /proc/loadavg 2>/dev/null'
-    const text = await new Promise<string>((resolve, reject) => {
-      const timer = setTimeout(() => { stream?.close(); reject(new Error('远程指标请求超时。')) }, 10000)
-      let stream: ClientChannel | undefined
-      client.exec(command, (error, channel) => {
-        if (error) { clearTimeout(timer); reject(error); return }
-        stream = channel
-        let result = ''
-        channel.on('data', (chunk: Buffer) => {
-          if (result.length < 65536) result += chunk.toString().slice(0, 65536 - result.length)
-        })
-        channel.once('close', () => { clearTimeout(timer); resolve(result) })
-        channel.once('error', (error: Error) => { clearTimeout(timer); reject(error) })
-      })
-    })
-    const entry = (key: string) => text.split('\n').find(line => line.startsWith(key + ' '))?.slice(key.length + 1).trim()
-    const mem = entry('MEM')?.split(/\s+/)
-    const disk = entry('DISK')?.split(/\s+/)
-    return { uptime: entry('UP'), memory: mem?.[2] && mem?.[1] ? mem[2] + ' / ' + mem[1] + ' MiB' : undefined,
-      disk: disk?.[4], load: entry('CPU')?.split(/\s+/).slice(0, 3).join(' ') }
+    const { session, client } = this.ssh(id)
+    return measureHost(client, session.abort.signal)
+  }
+
+  diagnostic(id: string, kind: Diagnostic) {
+    const { session, client } = this.ssh(id)
+    if (kind === 'trace') return traceRoute(session.host!.host, session.abort.signal)
+    return diagnosticReport(client, kind, session.abort.signal)
   }
 
   forwards(id: string) { return [...this.ssh(id).session.forwarders.values()].map(item => item.info) }

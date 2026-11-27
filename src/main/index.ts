@@ -1,10 +1,16 @@
-import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, safeStorage, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
+import { randomUUID } from 'node:crypto'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { z } from 'zod'
-import { hostSchema, quickSchema, secretSchema, type Secret } from '../shared/api'
+import { diagnosticSchema, finalShellCredentials, hostSchema, localShellSchema, proxySchema, quickSchema, secretSchema, type Secret } from '../shared/api'
+import { pullFinalShell } from './finalshell-cloud'
+import { findFinalShellThemes } from './finalshell-themes'
+import { generatePrivateKey, publicIdentity, readPrivateKey } from './keys'
+import { availableShells } from './local-shells'
 import { Sessions } from './sessions'
-import { readBackup, readFinalShell, Store, writeAtomic } from './store'
+import { detectFinalShell, readBackup, readFinalShell, Store, writeAtomic } from './store'
 
 const rendererPath = path.join(__dirname, '../renderer/index.html')
 const rendererUrl = pathToFileURL(rendererPath).href
@@ -16,11 +22,18 @@ const rows = z.number().int().min(1).max(600)
 const sshHost = hostSchema.shape.host
 const remotePath = z.string().min(1).max(4096).refine(value => !value.includes('\0'))
 const basename = z.string().min(1).max(255).refine(value => !/[\/\\\0]/.test(value) && !['.', '..'].includes(value))
-const request = z.object({ id: uuid, hostId: uuid.optional(), secret: secretSchema.optional(), cols, rows })
+const request = z.object({ id: uuid, hostId: uuid.optional(), secret: secretSchema.optional(), localShell: localShellSchema.optional(), cols, rows })
 const fileEdit = z.object({ path: remotePath, text: z.string().max(1048576), version: z.string().regex(/^[a-f0-9]{64}$/) })
 
 let mainWindow: BrowserWindow | undefined
 let sessions: Sessions | undefined
+
+async function protect(value: string) {
+  if (!safeStorage.isEncryptionAvailable() || (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')) {
+    throw new Error('系统密钥库不可用，无法保存凭据。')
+  }
+  return (await safeStorage.encryptStringAsync(value)).toString('base64')
+}
 
 if (!app.requestSingleInstanceLock()) app.quit()
 else {
@@ -37,6 +50,11 @@ else {
 }
 
 async function start() {
+  const finalShellRoots = [app.getPath('home'), app.getPath('appData'), process.env.LOCALAPPDATA, process.env.ProgramFiles,
+    process.env['ProgramFiles(x86)'], process.env.ProgramData, 'C:\\App', 'D:\\App']
+    .flatMap(root => root ? [path.join(root, 'FinalShell'), path.join(root, '.finalshell')] : [])
+  let detectedPaths = new Set<string>()
+  let syncing = false
   const store = new Store(path.join(app.getPath('userData'), 'workspace.json'))
   await store.load()
   mainWindow = new BrowserWindow({
@@ -79,6 +97,10 @@ async function start() {
     },
     event => send('session', event),
     event => send('transfer', event),
+    async id => {
+      const encrypted = store.proxySecret(id)
+      return encrypted ? (await safeStorage.decryptStringAsync(Buffer.from(encrypted, 'base64'))).result : undefined
+    },
   )
   sessions = connections
   const isRenderer = (event: IpcMainInvokeEvent | IpcMainEvent) =>
@@ -100,13 +122,12 @@ async function start() {
   const at = z.tuple([uuid, remotePath])
 
   handle('workspace', empty, () => store.workspace)
+  handle('resources', empty, () => store.resources)
+  handle('localShells', empty, availableShells)
+  handle('finalShellThemes', empty, () => findFinalShellThemes(finalShellRoots))
   handle('saveHost', z.tuple([hostSchema, secretSchema.optional()]), async (host, secret?: Secret) => {
     if (secret && (secret.password || secret.passphrase)) {
-      if (!safeStorage.isEncryptionAvailable() || (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')) {
-        throw new Error('系统密钥库不可用。请不保存密码，连接时临时输入。')
-      }
-      const cipher = await safeStorage.encryptStringAsync(JSON.stringify(secret))
-      return store.saveHost(host, cipher.toString('base64'))
+      return store.saveHost(host, await protect(JSON.stringify(secret)))
     }
     return store.saveHost(host)
   })
@@ -118,20 +139,50 @@ async function start() {
     const selected = await dialog.showOpenDialog(window, { title: '选择 SSH 私钥', properties: ['openFile', 'showHiddenFiles'] })
     return selected.canceled ? null : selected.filePaths[0]
   })
-  handle('importWorkspace', empty, async () => {
-    const choice = await dialog.showMessageBox(window, {
-      type: 'question', title: '导入连接', message: '选择导入来源',
-      detail: 'FinalShell 云端资料可先在官方客户端同步，再选择它的安装目录或 conn 目录。',
-      buttons: ['取消', 'FinalShell 连接目录', 'Workbench 备份'], cancelId: 0, defaultId: 1, noLink: true,
-    })
-    if (!choice.response) return null
-    const isFinalShell = choice.response === 1
-    const result = await dialog.showOpenDialog(window, isFinalShell
+  handle('addKey', z.tuple([z.enum(['import', 'generate']), hostSchema.shape.name, z.string().max(4096)]), async (mode, name, passphrase) => {
+    const id = randomUUID()
+    if (mode === 'import') {
+      const result = await dialog.showOpenDialog(window, { title: '导入 SSH 私钥', properties: ['openFile', 'showHiddenFiles'] })
+      const selected = result.filePaths[0]
+      if (!selected) return false
+      const identity = publicIdentity(await readPrivateKey(selected), passphrase)
+      await store.saveKey({ id, name, path: selected, ...identity })
+    } else {
+      const directory = path.join(app.getPath('userData'), 'keys')
+      const generated = await generatePrivateKey(passphrase)
+      const identity = publicIdentity(generated.private, passphrase)
+      await mkdir(directory, { recursive: true, mode: 0o700 })
+      const privatePath = path.join(directory, id)
+      await writeFile(privatePath, generated.private, { mode: 0o600, flag: 'wx' })
+      try { await store.saveKey({ id, name, path: privatePath, ...identity }) }
+      catch (error) { await rm(privatePath, { force: true }); throw error }
+    }
+    return true
+  })
+  handle('removeKey', id, value => store.removeKey(value))
+  handle('copyPublicKey', id, value => clipboard.writeText(store.key(value).publicKey))
+  handle('saveProxy', z.tuple([proxySchema, z.string().max(4096).optional()]), async (input, password) => {
+    if (password && !input.username) throw new Error('代理需要填写认证用户名。')
+    if (input.kind === 'socks5' && [input.username, password].some(value => value && Buffer.byteLength(value) > 255)) {
+      throw new Error('SOCKS5 认证用户名或密码过长。')
+    }
+    await store.saveProxy(input, password ? await protect(password) : undefined)
+  })
+  handle('removeProxy', id, value => store.removeProxy(value))
+  handle('findFinalShell', empty, async () => {
+    const sources = await detectFinalShell(finalShellRoots)
+    detectedPaths = new Set(sources.map(source => source.path))
+    return sources
+  })
+  handle('importWorkspace', z.tuple([z.enum(['folder', 'backup']), z.string().max(4096).optional()]), async (kind, detectedPath) => {
+    const isFinalShell = kind === 'folder'
+    if (detectedPath && (!isFinalShell || !detectedPaths.has(detectedPath))) throw new Error('请重新检测导入来源。')
+    const selected = detectedPath ?? (await dialog.showOpenDialog(window, isFinalShell
       ? { title: '选择 FinalShell 或 conn 目录', properties: ['openDirectory'] }
-      : { title: '打开 Workbench 备份', properties: ['openFile'], filters: [{ name: 'JSON', extensions: ['json'] }] })
-    if (result.canceled) return null
-    const selected = result.filePaths[0]
+      : { title: '打开 Workbench 备份', properties: ['openFile'], filters: [{ name: 'JSON', extensions: ['json'] }] })).filePaths[0]
+    if (!selected) return null
     const imported = isFinalShell ? await readFinalShell(selected) : { backup: await readBackup(selected), invalid: 0 }
+    if (isFinalShell && !imported.backup.hosts.length) throw new Error('此目录没有可导入的 FinalShell SSH 连接。')
     const merged = await store.merge(imported.backup)
     return { added: merged.added, skipped: merged.skipped + imported.invalid, name: path.basename(selected) }
   })
@@ -144,6 +195,21 @@ async function start() {
     return true
   })
   handle('openVendor', empty, () => shell.openExternal('https://www.hostbuf.com/t/1081.html'))
+  handle('finalShellPull', z.tuple([finalShellCredentials]), async credentials => {
+    if (syncing) throw new Error('已有云同步正在进行。')
+    syncing = true
+    try {
+      const identity = path.join(app.getPath('userData'), 'finalshell-device.json')
+      let device = uuid.safeParse(await readFile(identity, 'utf8').then(text => JSON.parse(text), () => undefined)).data
+      if (!device) {
+        device = randomUUID()
+        await writeAtomic(identity, device)
+      }
+      const { backup, skipped, snapshots } = await pullFinalShell(credentials, device.replaceAll('-', ''))
+      const result = snapshots ? await store.merge(backup) : { added: 0, skipped: 0, commandsAdded: 0 }
+      return { ...result, skipped: result.skipped + skipped, snapshots }
+    } finally { syncing = false }
+  })
 
   handle('createSession', z.tuple([request]), params => connections.create(params))
   handle('closeSession', id, value => connections.close(value))
@@ -179,6 +245,7 @@ async function start() {
     return true
   })
   handle('stats', id, value => connections.stats(value))
+  handle('diagnostic', z.tuple([uuid, diagnosticSchema]), (value, kind) => connections.diagnostic(value, kind))
   handle('forwards', id, value => connections.forwards(value))
   handle('addForward', z.tuple([uuid, localPort, sshHost, remotePort]), (...args) => connections.addForward(...args))
   handle('removeForward', z.tuple([uuid, uuid]), (...args) => connections.removeForward(...args))

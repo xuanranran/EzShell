@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { readFinalShell, Store } from '../src/main/store'
+import { detectFinalShell, readFinalShell, Store } from '../src/main/store'
 
 test('imports local FinalShell SSH records without storing their credentials', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'workbench-import-'))
@@ -14,6 +14,10 @@ test('imports local FinalShell SSH records without storing their credentials', a
     conection_type: 1, password: 'sensitive-field-must-not-survive', secret_key_id: '',
   }))
   await writeFile(path.join(root, 'conn', 'wrong.json'), '{broken json')
+  const sources = await detectFinalShell([root, path.join(root, 'missing'), root])
+  assert.equal(sources.length, 1)
+  assert.equal(sources[0].hosts, 1)
+  assert.equal(sources[0].invalid, 1)
   const { backup, invalid } = await readFinalShell(root)
   assert.equal(invalid, 1)
   assert.equal(backup.hosts.length, 1)
@@ -21,8 +25,8 @@ test('imports local FinalShell SSH records without storing their credentials', a
   assert.equal(backup.hosts[0].port, 2222)
   assert.ok(!JSON.stringify(backup).includes('sensitive-field-must-not-survive'))
   const store = new Store(path.join(root, 'data.json'))
-  assert.deepEqual(await store.merge(backup), { added: 1, skipped: 0 })
-  assert.deepEqual(await store.merge(backup), { added: 0, skipped: 1 })
+  assert.deepEqual(await store.merge(backup), { added: 1, skipped: 0, commandsAdded: 0 })
+  assert.deepEqual(await store.merge(backup), { added: 0, skipped: 1, commandsAdded: 0 })
   const loaded = new Store(path.join(root, 'data.json'))
   await loaded.load()
   assert.equal(loaded.workspace.hosts.length, 1)

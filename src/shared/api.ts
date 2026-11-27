@@ -1,5 +1,13 @@
 import { z } from 'zod'
 
+export const localShellSchema = z.enum(['default', 'powershell', 'pwsh', 'cmd', 'wsl', 'git-bash', 'bash', 'zsh', 'fish', 'sh'])
+export const remoteShellSchema = z.enum(['bash', 'zsh', 'fish', 'sh', 'ash'])
+export type LocalShell = z.infer<typeof localShellSchema>
+export const shellLabels: Record<LocalShell, string> = {
+  default: '系统默认', powershell: 'Windows PowerShell', pwsh: 'PowerShell 7', cmd: '命令提示符 (CMD)',
+  wsl: 'WSL 默认 Shell', 'git-bash': 'Git Bash', bash: 'Bash', zsh: 'Zsh', fish: 'Fish', sh: 'POSIX sh',
+}
+
 export const hostSchema = z.object({
   id: z.string().uuid().optional(),
   name: z.string().trim().min(1).max(160),
@@ -9,8 +17,20 @@ export const hostSchema = z.object({
   group: z.string().trim().max(160),
   auth: z.enum(['password', 'key', 'agent']),
   keyPath: z.string().max(4096).optional(),
+  keyId: z.string().uuid().optional(),
   jumpId: z.string().uuid().optional(),
+  proxyId: z.string().uuid().optional(),
+  shell: remoteShellSchema.optional(),
 })
+export const proxySchema = z.object({
+  id: z.string().uuid().optional(), name: hostSchema.shape.name, kind: z.enum(['socks5', 'http']),
+  host: hostSchema.shape.host, port: hostSchema.shape.port, username: z.string().max(160).optional(),
+})
+export type ProxyInput = z.infer<typeof proxySchema>
+export type ProxyProfile = ProxyInput & { id: string }
+export type KeyProfile = { id: string; name: string; path: string; publicKey: string; fingerprint: string }
+export type Resources = { keys: KeyProfile[]; proxies: ProxyProfile[] }
+export type ImportedTheme = { name: string; background: string; foreground: string; cursor: string; selection: string; ansi: string[] }
 export const quickSchema = z.object({
   id: z.string().uuid().optional(),
   name: z.string().trim().min(1).max(160),
@@ -20,13 +40,18 @@ export const secretSchema = z.object({
   password: z.string().max(4096).optional(),
   passphrase: z.string().max(4096).optional(),
 })
+export const finalShellCredentials = z.object({
+  email: z.string().trim().min(1).max(254), password: z.string().min(1).max(4096), syncPassword: z.string().min(1).max(4096),
+})
+export type FinalShellCredentials = z.infer<typeof finalShellCredentials>
+export type FinalShellResult = { added: number; skipped: number; commandsAdded: number; snapshots: number }
 
 export type HostInput = z.infer<typeof hostSchema>
 export type Host = HostInput & { readonly id: string }
 export type QuickInput = z.infer<typeof quickSchema>
 export type QuickCommand = QuickInput & { readonly id: string }
 export type Secret = z.infer<typeof secretSchema>
-export type SessionRequest = { id: string; hostId?: string; secret?: Secret; cols: number; rows: number }
+export type SessionRequest = { id: string; hostId?: string; localShell?: LocalShell; secret?: Secret; cols: number; rows: number }
 export type SessionEvent =
   | { id: string; kind: 'output'; data: Uint8Array | string }
   | { id: string; kind: 'status'; status: 'ready' | 'closed' | 'error'; message?: string }
@@ -38,19 +63,33 @@ export type Transfer = { id: string; name: string; status: 'running' | 'done' | 
 export type Forward = { id: string; address: string; port: number; target: string; targetPort: number }
 export type Workspace = { hosts: Host[]; commands: QuickCommand[]; history: string[] }
 export type ImportResult = { added: number; skipped: number; name: string }
-export type HostStats = { cpu?: number; uptime?: string; memory?: string; disk?: string; load?: string }
+export type ImportSource = { path: string; hosts: number; invalid: number }
+export type HostStats = { cpu?: number; uptime?: string; memory?: string; memoryPercent?: number; swap?: string; swapPercent?: number; disk?: string; load?: string }
+export const diagnosticSchema = z.enum(['system', 'network', 'routes', 'trace'])
+export type Diagnostic = z.infer<typeof diagnosticSchema>
+export type DiagnosticSection = { title: string; text?: string; columns?: string[]; rows?: string[][] }
 
 export interface DesktopApi {
   workspace(): Promise<Workspace>
   saveHost(host: HostInput, secret?: Secret): Promise<Host>
   removeHost(id: string): Promise<void>
   keyFile(): Promise<string | null>
+  resources(): Promise<Resources>
+  localShells(): Promise<LocalShell[]>
+  finalShellThemes(): Promise<ImportedTheme[]>
+  addKey(mode: 'import' | 'generate', name: string, passphrase: string): Promise<boolean>
+  removeKey(id: string): Promise<void>
+  copyPublicKey(id: string): Promise<void>
+  saveProxy(input: ProxyInput, password?: string): Promise<void>
+  removeProxy(id: string): Promise<void>
   saveCommand(command: QuickInput): Promise<QuickCommand>
   removeCommand(id: string): Promise<void>
   recordCommand(command: string): Promise<void>
-  importWorkspace(): Promise<ImportResult | null>
+  findFinalShell(): Promise<ImportSource[]>
+  importWorkspace(kind: 'folder' | 'backup', detectedPath?: string): Promise<ImportResult | null>
   exportWorkspace(): Promise<boolean>
   openVendor(): Promise<void>
+  finalShellPull(credentials: FinalShellCredentials): Promise<FinalShellResult>
   createSession(request: SessionRequest): Promise<void>
   sessionData(id: string, data: string): void
   resizeSession(id: string, cols: number, rows: number): void
@@ -66,6 +105,7 @@ export interface DesktopApi {
   upload(id: string, path: string): Promise<boolean>
   download(id: string, path: string): Promise<boolean>
   stats(id: string): Promise<HostStats>
+  diagnostic(id: string, kind: Diagnostic): Promise<DiagnosticSection[]>
   forwards(id: string): Promise<Forward[]>
   addForward(id: string, port: number, target: string, targetPort: number): Promise<Forward>
   removeForward(id: string, forwardId: string): Promise<void>

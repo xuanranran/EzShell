@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, rm, writeFile, readdir, stat } from 'node:fs/promises'
+import { mkdir, readFile, realpath, rename, rm, writeFile, readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { z } from 'zod'
-import { type Host, type HostInput, type QuickInput, type Workspace, hostSchema, quickSchema } from '../shared/api'
+import { type Host, type HostInput, type ImportSource, type KeyProfile, type ProxyInput, type ProxyProfile, type QuickInput, type Resources, type Workspace, hostSchema, quickSchema } from '../shared/api'
 
-type State = Workspace & { fingerprints: Record<string, string>; secrets: Record<string, string> }
-const fresh = (): State => ({ hosts: [], commands: [], history: [], fingerprints: {}, secrets: {} })
+type State = Workspace & Resources & { fingerprints: Record<string, string>; secrets: Record<string, string>; proxySecrets: Record<string, string> }
+const fresh = (): State => ({ hosts: [], commands: [], history: [], keys: [], proxies: [], fingerprints: {}, secrets: {}, proxySecrets: {} })
 const backupSchema = z.object({
   format: z.literal('shell-workbench'),
   version: z.literal(1),
@@ -35,6 +35,59 @@ export class Store {
     return { hosts, commands, history }
   }
 
+  get resources(): Resources {
+    const { keys, proxies } = this.state
+    return { keys, proxies }
+  }
+
+  key(id: string) {
+    const key = this.state.keys.find(item => item.id === id)
+    if (!key) throw new Error('找不到该 SSH 私钥。')
+    return key
+  }
+
+  proxy(id: string) {
+    const proxy = this.state.proxies.find(item => item.id === id)
+    if (!proxy) throw new Error('找不到该代理服务器。')
+    return proxy
+  }
+
+  proxySecret(id: string) { return this.state.proxySecrets[id] }
+
+  saveKey(key: KeyProfile) {
+    return this.update(next => {
+      if (next.keys.some(item => item.fingerprint === key.fingerprint)) throw new Error('此密钥已经在密钥管理中。')
+      next.keys.push(key)
+    })
+  }
+
+  removeKey(id: string) {
+    return this.update(next => {
+      if (next.hosts.some(host => host.keyId === id)) throw new Error('此密钥仍被连接使用，请先修改连接。')
+      next.keys = next.keys.filter(key => key.id !== id)
+    })
+  }
+
+  saveProxy(input: ProxyInput, secret?: string) {
+    return this.update(next => {
+      const proxy: ProxyProfile = { ...input, id: input.id ?? randomUUID() }
+      const previous = next.proxies.find(item => item.id === proxy.id)
+      if (secret) next.proxySecrets[proxy.id] = secret
+      else if (previous && (previous.host !== proxy.host || previous.port !== proxy.port || previous.kind !== proxy.kind || previous.username !== proxy.username)) {
+        delete next.proxySecrets[proxy.id]
+      }
+      next.proxies = [...next.proxies.filter(item => item.id !== proxy.id), proxy]
+    })
+  }
+
+  removeProxy(id: string) {
+    return this.update(next => {
+      if (next.hosts.some(host => host.proxyId === id)) throw new Error('此代理仍被连接使用，请先修改连接。')
+      next.proxies = next.proxies.filter(proxy => proxy.id !== id)
+      delete next.proxySecrets[id]
+    })
+  }
+
   host(id: string) {
     const host = this.state.hosts.find(host => host.id === id)
     if (!host) throw new Error('找不到该连接。')
@@ -61,11 +114,14 @@ export class Store {
       const host = { ...input, id: input.id ?? randomUUID() }
       if (host.jumpId === host.id) throw new Error('跳板机不能是该连接本身。')
       if (host.jumpId && !next.hosts.some(item => item.id === host.jumpId)) throw new Error('找不到所选跳板机。')
+      if (host.proxyId && host.jumpId) throw new Error('代理应该配置在首跳连接上。')
+      if (host.proxyId && !next.proxies.some(item => item.id === host.proxyId)) throw new Error('找不到所选代理。')
+      if (host.keyId && !next.keys.some(item => item.id === host.keyId)) throw new Error('找不到所选私钥。')
       const previous = next.hosts.find(item => item.id === host.id)
       next.hosts = [...next.hosts.filter(item => item.id !== host.id), host]
       if (secret) next.secrets[host.id] = secret
       else if (previous && (previous.auth !== host.auth || previous.username !== host.username
-          || previous.host !== host.host || previous.port !== host.port || previous.keyPath !== host.keyPath)) {
+          || previous.host !== host.host || previous.port !== host.port || previous.keyPath !== host.keyPath || previous.keyId !== host.keyId)) {
         delete next.secrets[host.id]
       }
       return host
@@ -118,19 +174,21 @@ export class Store {
           if (input.id) ids.set(input.id, old)
           continue
         }
-        const host = { ...input, id: randomUUID() }
+        const { keyId: _keyId, proxyId: _proxyId, ...profile } = input
+        const host = { ...profile, id: randomUUID() }
         if (input.id) ids.set(input.id, host.id)
         existing.set(endpoint(input), host.id)
         added.push(host)
       }
       next.hosts.push(...added.map(item => ({ ...item, jumpId: item.jumpId ? ids.get(item.jumpId) : undefined })))
+      const commandCount = next.commands.length
       for (const command of backup.commands) {
         if (!next.commands.some(item => item.name === command.name && item.command === command.command)) {
           next.commands.push({ ...command, id: randomUUID() })
         }
       }
       next.history = [...new Set([...next.history, ...backup.history])].slice(0, 500)
-      return { added: added.length, skipped: backup.hosts.length - added.length }
+      return { added: added.length, skipped: backup.hosts.length - added.length, commandsAdded: next.commands.length - commandCount }
     })
   }
 }
@@ -151,6 +209,28 @@ export async function readBackup(file: string) {
   return backupSchema.parse(JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, '')))
 }
 
+export function finalShellProfile(value: Record<string, unknown>, group: string) {
+  if (!value.host || value.conection_type === 2 || value.conection_type === 3) return undefined
+  const parsed = hostSchema.safeParse({
+    name: value.name || value.host, host: value.host, port: Number(value.port || 22),
+    username: value.user_name, group: (group || 'FinalShell').slice(0, 160), auth: value.secret_key_id ? 'key' : 'password',
+  })
+  return parsed.success ? parsed.data : undefined
+}
+
+export async function detectFinalShell(roots: string[]): Promise<ImportSource[]> {
+  const sources = await Promise.all(roots.map(async root => {
+    try {
+      const conn = await realpath(path.join(root, 'conn'))
+      const { backup, invalid } = await readFinalShell(conn)
+      return backup.hosts.length ? { path: conn, hosts: backup.hosts.length, invalid } : undefined
+    } catch {
+      return undefined
+    }
+  }))
+  return [...new Map(sources.flatMap(source => source ? [[source.path, source] as const] : [])).values()]
+}
+
 export async function readFinalShell(folder: string): Promise<{ backup: Backup; invalid: number }> {
   const candidate = path.join(folder, 'conn')
   const conn = await stat(candidate).then(info => info.isDirectory() ? candidate : folder, () => folder)
@@ -163,24 +243,20 @@ export async function readFinalShell(folder: string): Promise<{ backup: Backup; 
       if (++visited > 50000) throw new Error('连接目录项目过多。')
       const file = path.join(dir, entry.name)
       if (entry.isDirectory()) {
-        await scan(file, [group, entry.name].filter(Boolean).join(' / '), depth + 1)
-      } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.json')) {
+        const metadata = path.join(file, 'folder.json')
+        const label = await stat(metadata).then(async info => {
+          if (!info.isFile() || info.size > 65536) return entry.name
+          const data = JSON.parse((await readFile(metadata, 'utf8')).replace(/^\uFEFF/, '')) as { name?: unknown }
+          return typeof data.name === 'string' && data.name.trim() ? data.name.trim().slice(0, 160) : entry.name
+        }).catch(() => entry.name)
+        await scan(file, [group, label].filter(Boolean).join(' / '), depth + 1)
+      } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.json') && entry.name.toLowerCase() !== 'folder.json') {
         try {
           if ((await stat(file)).size > 1024 * 1024) throw new Error('Profile too large')
           const value = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, '')) as Record<string, unknown>
-          if (!value.host || value.conection_type === 2 || value.conection_type === 3) {
-            invalid++
-            continue
-          }
-          const profile = hostSchema.parse({
-            name: value.name || value.host,
-            host: value.host,
-            port: Number(value.port || 22),
-            username: value.user_name,
-            group: group || 'FinalShell',
-            auth: value.secret_key_id ? 'key' : 'password',
-          })
-          profiles.push(profile)
+          const profile = finalShellProfile(value, group)
+          if (profile) profiles.push(profile)
+          else invalid++
         } catch {
           invalid++
         }
