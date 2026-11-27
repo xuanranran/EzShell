@@ -6,7 +6,7 @@ import { importedColors, themes } from './themes'
 import { Inspector, type FileOpen } from './inspector'
 import { DiagnosticView, HostMonitor, SystemView, diagnosticTitles, useHostStats, type DiagnosticPane } from './host-monitor'
 import { ResourcesDialog } from './resources'
-import { loadBindings, mouseActions, readMouseAction, readShortcut, ShortcutDialog, type MouseAction } from './terminal-input'
+import { loadBindings, mouseActions, readMouseAction, readShortcut, ShortcutDialog, tabShortcutNumber, type MouseAction } from './terminal-input'
 
 declare global { interface Window { workbench: DesktopApi } }
 
@@ -131,8 +131,8 @@ export function App() {
       const target = event.target instanceof HTMLElement ? event.target : undefined
       const inTerminal = target?.closest('.terminal-pane') || target === document.body
       const shortcut = readShortcut(event, bindings)
-      const digit = /^(?:Digit|Numpad)([1-9])$/.exec(event.code)?.[1]
-      if (digit && (event.altKey !== event.metaKey) && !event.ctrlKey && !event.shiftKey && tabs[Number(digit) - 1]) {
+      const digit = tabShortcutNumber(event)
+      if (digit && tabs[Number(digit) - 1]) {
         event.preventDefault(); event.stopPropagation()
         if (!event.repeat) selectTab(tabs[Number(digit) - 1].id)
         return

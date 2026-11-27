@@ -31,6 +31,11 @@ export function loadBindings(): Bindings {
 export const matchesBinding = (event: KeyboardEvent, binding: Binding) => event.code === binding.code &&
   event.ctrlKey === !!binding.ctrl && event.shiftKey === !!binding.shift && event.altKey === !!binding.alt && event.metaKey === !!binding.meta
 
+export function tabShortcutNumber(event: KeyboardEvent) {
+  if (event.altKey === event.metaKey || event.ctrlKey || event.shiftKey) return undefined
+  return /^(?:Digit|Numpad)([1-9])$/.exec(event.code)?.[1]
+}
+
 export function readShortcut(event: KeyboardEvent, bindings: Bindings) {
   return keys.find(key => matchesBinding(event, bindings[key]))
 }
@@ -52,7 +57,7 @@ export function ShortcutDialog({ bindings, onChange, onClose }: { bindings: Bind
         if ((!event.ctrlKey && !event.altKey && !event.metaKey) && !(key === 'reconnect' && event.code === 'Enter' && !event.shiftKey)) {
           setError('请同时按 Ctrl、Alt 或 Command，避免占用终端输入。'); return
         }
-        if (/^Digit[1-9]$/.test(event.code) && ((event.altKey && !event.metaKey) || (event.metaKey && !event.altKey)) && !event.ctrlKey && !event.shiftKey) {
+        if (tabShortcutNumber(event.nativeEvent)) {
           setError('该组合键用于按数字切换会话。'); return
         }
         if (keys.some(other => other !== key && matchesBinding(event.nativeEvent, bindings[other]))) {
