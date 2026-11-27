@@ -118,8 +118,13 @@ export async function traceRoute(host: string, signal: AbortSignal): Promise<Dia
   if (host.startsWith('-')) throw new Error('主机地址无效。')
   const render = (output: string): DiagnosticSection[] => {
     const rows = [...output.matchAll(/^\s*(\d+)\s+([^\r\n]+)$/gm)].map(([, hop, details]) => {
-      const addresses = [...new Set(details.split(/\s+/).map(value => value.replace(/^\(|\)$/g, '')).filter(value => isIP(value)))]
-      const timings = [...details.matchAll(/<?\s*\d+(?:\.\d+)?\s*ms\b/g)].map(value => value[0].replace(/\s+/g, ''))
+      const tokens = details.split(/\s+/)
+      const addresses = [...new Set(tokens.map(value => value.replace(/^\(|\)$/g, '')).filter(value => isIP(value)))]
+      // Windows localizes the time unit. The numeric samples stay separate from addresses.
+      const timings = windows ? tokens.flatMap(token => {
+        const sample = /^(<?\d+(?:[.,]\d+)?)(?:ms)?$/i.exec(token)?.[1]
+        return sample ? [`${sample} ms`] : []
+      }) : [...details.matchAll(/(<?\s*\d+(?:\.\d+)?)\s*ms\b/g)].map(value => `${value[1].trim()} ms`)
       const missed = details.split('*').length - 1
       return [hop, addresses.join(', ') || '—', timings.join('  ') || '—', String(missed)]
     })
