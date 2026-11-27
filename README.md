@@ -21,7 +21,7 @@ FinalShell 的服务说明见 [官方云同步说明](https://www.hostbuf.com/t/
 
 ## 开发与构建
 
-需要 Node.js 24 和 npm。已配置 Windows x64 的 GitHub Actions 构建，执行类型检查和测试，再上传 NSIS 安装程序和便携版到该次运行的 Artifacts。
+需要 Node.js 24 和 npm。已配置 Windows x64 的 GitHub Actions 构建，执行类型检查和测试，再上传 NSIS 安装程序到该次运行的 Artifacts。
 
 ```powershell
 npm ci
