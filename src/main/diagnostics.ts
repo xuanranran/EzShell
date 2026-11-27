@@ -54,12 +54,23 @@ function percent(total: number, used: number) {
 
 // /proc also works with the reduced ps supplied by BusyBox and OpenWrt.
 const processSample = String.raw`'
-  FILENAME ~ /passwd$/ { split($0, entry, ":"); users[entry[3]] = entry[1]; next }
-  /^[0-9]+ \(/ {
-    split(FILENAME, filename, "/"); pid = filename[3]; tail = $0; sub(/^.*\) /, "", tail);
-    name = $0; sub(/^[0-9]+ \(/, "", name); sub(/\) [^)]*$/, "", name); gsub(/[[:cntrl:]]/, " ", name);
-    split(tail, stat, " "); if (stat[20] == "") next;
-    if (!details) { printf "%s\t%s\t%.0f\n", pid, stat[20], stat[12] + stat[13]; next }
+  BEGIN {
+    for (indexOfFile = 1; indexOfFile < ARGC; indexOfFile++) {
+      file = ARGV[indexOfFile];
+      if (file ~ /passwd$/) {
+        while ((getline line < file) > 0) { split(line, entry, ":"); users[entry[3]] = entry[1] }
+      } else if ((getline line < file) > 0 && line ~ /^[0-9]+ \(/) {
+        sample(file, line);
+      }
+      close(file);
+    }
+    exit;
+  }
+  function sample(file, line,    filename, pid, tail, name, stat, status, uid, rss, field, data) {
+    split(file, filename, "/"); pid = filename[3]; tail = line; sub(/^.*\) /, "", tail);
+    name = line; sub(/^[0-9]+ \(/, "", name); sub(/\) [^)]*$/, "", name); gsub(/[[:cntrl:]]/, " ", name);
+    split(tail, stat, " "); if (stat[20] == "") return;
+    if (!details) { printf "%s\t%s\t%.0f\n", pid, stat[20], stat[12] + stat[13]; return }
     status = "/proc/" pid "/status"; uid = ""; rss = "";
     while ((getline field < status) > 0) {
       split(field, data, " "); if (data[1] == "Uid:") uid = data[2];

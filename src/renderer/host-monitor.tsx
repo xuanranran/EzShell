@@ -57,6 +57,7 @@ export function HostMonitor({ id, address, selected, onOpen, onProblem, monitor 
       [...(Object.hasOwn(previous, iface.name) ? previous[iface.name].slice(-29) : []), [iface.transmit, iface.receive]]])))
   }, [info])
   const activeNic = info?.interfaces.find(item => item.name === nic) ?? info?.interfaces.find(item => item.name !== 'lo') ?? info?.interfaces[0]
+  const usedAndTotal = (usage?: HostStats['ram']) => usage ? `${formatKiB(usage.usedKiB)} / ${formatKiB(usage.totalKiB)}` : undefined
 
   return <section className="host-monitor" aria-label="主机监控">
     <div className="monitor-endpoint">
@@ -72,8 +73,8 @@ export function HostMonitor({ id, address, selected, onOpen, onProblem, monitor 
       <div className="monitor-overview"><span>运行 <strong>{info.uptime || '—'}</strong></span><span>负载 <strong className="mono">{info.load || '—'}</strong></span></div>
       <dl className="monitor-metrics">
         <Metric label="CPU" value={info.cpu} />
-        <Metric label="内存" value={info.memoryPercent} detail={info.memory} />
-        <Metric label="交换" value={info.swapPercent} detail={info.swap} />
+        <Metric label="内存" value={info.memoryPercent} detail={usedAndTotal(info.ram)} />
+        <Metric label="交换" value={info.swapPercent} detail={usedAndTotal(info.swapSpace)} />
       </dl>
       <section className="monitor-block">
         <button className="monitor-title monitor-link" onClick={() => onOpen('processes')}>进程排行 <span>查看全部 ›</span></button>

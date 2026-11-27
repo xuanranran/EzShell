@@ -89,7 +89,7 @@ export function Files({ id, cwd, onProblem, onEdit }: { id: string; cwd?: string
   useEffect(() => api().onTransfer(setTransfer), [])
   useEffect(() => { if (following && cwd && cwd !== current) void enter(cwd) }, [cwd, following])
   useEffect(() => {
-    if (!current || current === '/') return
+    if (!current?.startsWith('/') || current === '/') return
     const visible: string[] = []
     for (let up = parent(current); up !== '/'; up = parent(up)) visible.push(up)
     if (!visible.length) return
