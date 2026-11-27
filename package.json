@@ -54,7 +54,8 @@
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "packElevateHelper": false
     },
     "asarUnpack": [
       "node_modules/node-pty/**/*"
@@ -64,6 +65,7 @@
         "to": "NerdFonts-LICENSE.txt",
         "from": "src/renderer/assets/NerdFonts-LICENSE.txt"
       }
-    ]
+    ],
+    "npmRebuild": false
   }
 }

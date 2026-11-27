@@ -81,3 +81,28 @@ test('opens an SSH PTY, forwards terminal bytes and lists SFTP files on loopback
   assert.ok(events.some(e => e.kind === 'status' && e.status === 'ready'))
   service.close(id)
 })
+
+test('runs a local shell through a PTY', { timeout: 15000 }, async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'workbench-pty-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const store = new Store(path.join(root, 'data.json'))
+  let text = ''
+  let ready!: () => void
+  const result = new Promise<void>(resolve => { ready = resolve })
+  const service = new Sessions(store, async () => ({}), async () => false, event => {
+    if (event.kind === 'output') {
+      text += typeof event.data === 'string' ? event.data : Buffer.from(event.data).toString()
+      if (text.includes('WORKBENCH-PTY-OK')) ready()
+
+    }
+  }, () => {})
+  t.after(() => service.closeAll())
+  const id = randomUUID()
+  await service.create({ id, cols: 100, rows: 25 })
+  service.write(id, (process.platform === 'win32'
+    ? "Write-Output ('WORKBENCH' + '-PTY-OK')"
+    : "printf 'WORKBENCH%s\\n' '-PTY-OK'") + '\r')
+  await result
+  assert.match(text, /WORKBENCH-PTY-OK/)
+  service.close(id)
+})
