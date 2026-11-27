@@ -6,6 +6,7 @@ import { connect as tcpConnect, createServer as tcpServer, type AddressInfo, typ
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { Server, utils } from 'ssh2'
 import { Store } from '../src/main/store'
 import { Sessions } from '../src/main/sessions'
@@ -13,16 +14,17 @@ import type { SessionEvent } from '../src/shared/api'
 
 const fakeSecret = 'workbench-fixture-password'
 const fileMode = 0o100644
+const diskSample = '/dev/root 100 75 25 75% /\n/dev/test 1000 1 999 1% /mnt/test disk\n'
 const hostSample = [
   '---uptime---\nup 1 day', '---mem---\nMemTotal: 1000 kB\nMemAvailable: 750 kB\nSwapTotal: 100 kB\nSwapFree: 50 kB',
-  '---disk---\n/dev/root 100 75 25 75% /\n/dev/test 1000 1 999 1% /mnt/test disk', '---load---\n0.20 0.30 0.40',
+  '---load---\n0.20 0.30 0.40',
   '---cpu---\ncpu 10 0 10 80 0 0 0 0', '---cpuend---\ncpu 15 0 15 90 0 0 0 0', '---cores---\n2',
   '---ticks---\n42\t700\t10\n43\t500\t50', '---process---\n42\t700\t12\troot\t2048\tsample proc\n43\t501\t1\tuser\t\tnew process',
   '---netstart---\neth0: 100 0 0 0 0 0 0 0 100 0 0 0 0 0 0 0',
   '---netend---\neth0: 204 0 0 0 0 0 0 0 308 0 0 0 0 0 0 0', '---start---\n100.00', '---end---\n101.00',
 ].join('\n') + '\n'
 
-function fixture(key: string | Buffer) {
+function fixture(key: string | Buffer, mountGate = Promise.resolve()) {
   const server = new Server({ hostKeys: [key] }, client => {
     client.on('error', () => {})
     client.on('authentication', ctx => {
@@ -41,6 +43,11 @@ function fixture(key: string | Buffer) {
           if (request.command.startsWith('exec bash')) {
             const channel = accept()
             channel.on('data', (chunk: Buffer) => channel.write(chunk))
+            return
+          }
+          if (request.command.includes('df -Pk')) {
+            const channel = accept()
+            void mountGate.then(() => channel.end(diskSample))
             return
           }
           const sections = request.command.includes('---listen---')
@@ -73,9 +80,11 @@ function fixture(key: string | Buffer) {
   return server
 }
 
-test('opens an SSH PTY, forwards terminal bytes and lists SFTP files on loopback', { timeout: 25000 }, async t => {
+test('opens SSH, lists SFTP files and samples live health while file system stats are pending', { timeout: 25000 }, async t => {
   const key = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs1', format: 'pem' })
-  const server = fixture(key)
+  let finishDiskRead!: () => void
+  const diskRead = new Promise<void>(resolve => { finishDiskRead = resolve })
+  const server = fixture(key, diskRead)
   t.after(() => server.close())
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
@@ -109,11 +118,19 @@ test('opens an SSH PTY, forwards terminal bytes and lists SFTP files on loopback
   assert.equal(stats.cpu, 50)
   assert.equal(stats.memoryPercent, 25)
   assert.equal(stats.swapPercent, 50)
-  assert.equal(stats.disk, '75%')
+  assert.equal(stats.disk, undefined)
   assert.equal(stats.processes[0].cpu, 20)
   assert.ok(stats.responseMs !== undefined)
   assert.deepEqual(stats.interfaces, [{ name: 'eth0', receive: 104, transmit: 208, receivedBytes: 204, sentBytes: 308 }])
-  assert.equal(stats.mounts[1].path, '/mnt/test disk')
+  assert.equal((await service.stats(id)).memoryPercent, 25)
+  finishDiskRead()
+  let disk = await service.stats(id)
+  for (let retry = 0; retry < 20 && !disk.mounts.length; retry++) {
+    await delay(25)
+    disk = await service.stats(id)
+  }
+  assert.equal(disk.disk, '75%')
+  assert.equal(disk.mounts[1].path, '/mnt/test disk')
   const processes = await service.processes(id)
   assert.equal(processes[0].command, '/bin/sample --flag')
   assert.equal(processes[0].executable, '/bin/sample')

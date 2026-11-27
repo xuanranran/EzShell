@@ -152,18 +152,28 @@ function interfaceRates(output: Map<string, string>): InterfaceRate[] {
   })
 }
 
-export type HostSamplingState = { previous?: Map<string, string> }
+export type HostSamplingState = {
+  previous?: Map<string, string>
+  mounted?: MountUsage[]
+  mountRequest?: Promise<void>
+}
 
 export async function measureHost(client: Client, signal: AbortSignal, sampling: HostSamplingState): Promise<HostStats> {
   let responseMs: number | undefined
-  const output = sections(await readRemote(client, [
+  const snapshot = readRemote(client, [
     'echo ---uptime---; uptime -p 2>/dev/null || uptime', 'echo ---mem---; cat /proc/meminfo 2>/dev/null',
-    'echo ---disk---; df -Pk 2>/dev/null', 'echo ---load---; cat /proc/loadavg 2>/dev/null',
+    'echo ---load---; cat /proc/loadavg 2>/dev/null',
     'echo ---platform---; uname -s; uname -r; uname -m; uname -n; uname -v',
     "echo ---distribution---; sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null",
     'echo ---cpuinfo---; head -n 80 /proc/cpuinfo 2>/dev/null', sampleCommands[0], sampleCommands[5],
     'echo ---netend---; cat /proc/net/dev 2>/dev/null; echo ---clock---; cut -d " " -f 1 /proc/uptime 2>/dev/null',
-  ].join('; '), signal, latency => { responseMs = latency }))
+  ].join('; '), signal, latency => { responseMs = latency })
+  // df can block on an unavailable network mount while the other counters remain readable.
+  sampling.mountRequest ??= readRemote(client, 'df -Pk 2>/dev/null', signal).then(text => {
+    const rows = mounts(text)
+    if (rows.length) sampling.mounted = rows
+  }, () => {}).finally(() => { sampling.mountRequest = undefined })
+  const output = sections(await snapshot)
   const previous = sampling.previous
   sampling.previous = new Map(output)
   if (previous) {
@@ -181,7 +191,7 @@ export async function measureHost(client: Client, signal: AbortSignal, sampling:
   const swap = mem.get('SwapTotal') ?? 0
   const swapUsed = Math.max(0, swap - (mem.get('SwapFree') ?? 0))
   const cpu = cpuTotals(output)
-  const mounted = mounts(output.get('disk') ?? '')
+  const mounted = sampling.mounted ?? []
   const root = mounted.find(item => item.path === '/')
   const mib = (value: number) => Math.round(value / 1024)
   const [kernel, release, architecture, hostname, build] = (output.get('platform') ?? '').split('\n')
