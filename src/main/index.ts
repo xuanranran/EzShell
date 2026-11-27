@@ -4,7 +4,8 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { z } from 'zod'
-import { diagnosticSchema, finalShellCredentials, hostSchema, localShellSchema, proxySchema, quickSchema, secretSchema, type Secret } from '../shared/api'
+import { diagnosticSchema, fileKindSchema, finalShellCredentials, hostSchema, localShellSchema, proxySchema, quickSchema, secretSchema, type Secret } from '../shared/api'
+import { fileMenu, processMenu, RemoteFileTools, terminalMenu } from './remote-file-tools'
 import { pullFinalShell } from './finalshell-cloud'
 import { findFinalShellThemes } from './finalshell-themes'
 import { generatePrivateKey, publicIdentity, readPrivateKey } from './keys'
@@ -103,6 +104,8 @@ async function start() {
     },
   )
   sessions = connections
+  const remoteFiles = new RemoteFileTools(window, connections, path.join(app.getPath('userData'), 'external-editor.json'), app.getPath('temp'))
+  window.once('closed', () => { void remoteFiles.dispose() })
   const isRenderer = (event: IpcMainInvokeEvent | IpcMainEvent) =>
     event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame && event.senderFrame.url === rendererUrl
   const handle = <T extends z.ZodTuple, R>(name: string, schema: T, action: (...args: z.output<T>) => R) => {
@@ -213,6 +216,14 @@ async function start() {
 
   handle('createSession', z.tuple([request]), params => connections.create(params))
   handle('closeSession', id, value => connections.close(value))
+  handle('readTerminalClipboard', empty, async () => (await clipboard.readText()).slice(0, 1024 * 1024))
+  handle('writeTerminalClipboard', z.tuple([z.string().max(1024 * 1024)]), text => clipboard.writeText(text))
+  handle('terminalMenu', z.tuple([z.boolean(), z.boolean()]), (...args) => terminalMenu(window, ...args))
+  handle('toggleFullScreen', empty, () => {
+    const next = !window.isFullScreen()
+    window.setFullScreen(next)
+    return next
+  })
   listen('data', z.tuple([uuid, z.string().max(1024 * 1024)]), (value, data) => connections.write(value, data))
   listen('resize', z.tuple([uuid, cols, rows]), (value, width, height) => connections.resize(value, width, height))
   handle('directory', z.tuple([uuid, z.union([remotePath, z.literal('')])]), (...args) => connections.directory(...args))
@@ -221,6 +232,16 @@ async function start() {
   handle('mkdir', z.tuple([uuid, remotePath, basename]), (...args) => connections.mkdir(...args))
   handle('rename', z.tuple([uuid, remotePath, basename, basename]), (...args) => connections.rename(...args))
   handle('removeFile', z.tuple([uuid, remotePath, z.boolean()]), (...args) => connections.removeFile(...args))
+  handle('removeTree', at, (...args) => connections.removeTree(...args))
+  handle('createFile', z.tuple([uuid, remotePath, basename]), (...args) => connections.createFile(...args))
+  handle('chmod', z.tuple([uuid, remotePath, z.number().int().min(0).max(0o7777)]), (...args) => connections.chmod(...args))
+  handle('fileMenu', z.tuple([fileKindSchema.optional()]), value => fileMenu(window, value))
+  handle('copyRemotePath', z.tuple([remotePath]), value => clipboard.writeText(value))
+  handle('processMenu', z.tuple([z.boolean(), z.boolean()]), (...args) => processMenu(window, ...args))
+  handle('copyProcessText', z.tuple([z.string().max(8192)]), value => clipboard.writeText(value))
+  handle('chooseEditor', empty, () => remoteFiles.chooseEditor())
+  handle('openRemote', z.tuple([uuid, remotePath, z.enum(['external', 'system'])]), (...args) => remoteFiles.open(...args))
+  handle('finishExternal', z.tuple([uuid, z.boolean()]), (...args) => remoteFiles.finish(...args))
   handle('upload', at, async (value, parent) => {
     const result = await dialog.showOpenDialog(window, { title: '上传文件', properties: ['openFile'] })
     if (result.canceled) return false
@@ -244,7 +265,16 @@ async function start() {
     await connections.transfer(value, result.filePath, remote, false)
     return true
   })
+  handle('archive', at, async (value, remote) => {
+    const name = path.posix.basename(remote).replace(/[<>:"/\\|?*]/g, '_') || 'remote-files'
+    const result = await dialog.showSaveDialog(window, { title: '打包下载', defaultPath: path.join(app.getPath('downloads'), name + '.tar.gz') })
+    if (!result.filePath || result.canceled) return false
+    await connections.archive(value, remote, result.filePath)
+    return true
+  })
   handle('stats', id, value => connections.stats(value))
+  handle('processes', id, value => connections.processes(value))
+  handle('copySshAddress', id, value => clipboard.writeText(connections.sshAddress(value)))
   handle('diagnostic', z.tuple([uuid, diagnosticSchema]), (value, kind) => connections.diagnostic(value, kind))
   handle('forwards', id, value => connections.forwards(value))
   handle('addForward', z.tuple([uuid, localPort, sshHost, remotePort]), (...args) => connections.addForward(...args))

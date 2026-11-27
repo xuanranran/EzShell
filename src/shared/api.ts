@@ -56,7 +56,12 @@ export type SessionEvent =
   | { id: string; kind: 'output'; data: Uint8Array | string }
   | { id: string; kind: 'status'; status: 'ready' | 'closed' | 'error'; message?: string }
   | { id: string; kind: 'cwd'; path: string }
-export type FileEntry = { name: string; kind: 'directory' | 'file' | 'link'; size: number; modified: number }
+export type FileEntry = { name: string; kind: 'directory' | 'file' | 'link'; size: number; modified: number; mode?: number; user?: string; group?: string }
+export const fileKindSchema = z.enum(['directory', 'file', 'link'])
+export type FileMenuAction = 'refresh' | 'open' | 'text' | 'system' | 'external' | 'editor' | 'copy' | 'download' | 'upload' |
+  'archive' | 'mkdir' | 'createFile' | 'rename' | 'delete' | 'recursive' | 'permissions'
+export type ProcessMenuAction = 'details' | 'pid' | 'command' | 'executable'
+export type TerminalMenuAction = 'copy' | 'paste' | 'pasteSelection' | 'find' | 'reconnect'
 export type Directory = { path: string; entries: FileEntry[] }
 export type FileEdit = { path: string; text: string; version: string }
 export type Transfer = { id: string; name: string; status: 'running' | 'done' | 'error'; bytes: number; total: number; error?: string }
@@ -64,7 +69,15 @@ export type Forward = { id: string; address: string; port: number; target: strin
 export type Workspace = { hosts: Host[]; commands: QuickCommand[]; history: string[] }
 export type ImportResult = { added: number; skipped: number; name: string }
 export type ImportSource = { path: string; hosts: number; invalid: number }
-export type HostStats = { cpu?: number; uptime?: string; memory?: string; memoryPercent?: number; swap?: string; swapPercent?: number; disk?: string; load?: string }
+export type HostProcess = { pid: number; user: string; name: string; memoryKiB?: number; cpu?: number; command?: string; executable?: string }
+export type MountUsage = { device: string; path: string; availableKiB: number; totalKiB: number; usedKiB: number; percent: number }
+export type InterfaceRate = { name: string; receive: number; transmit: number; receivedBytes: number; sentBytes: number }
+export type MemoryUse = { totalKiB: number; usedKiB: number; availableKiB: number; percent: number }
+export type SystemProfile = { distribution?: string; kernel?: string; release?: string; architecture?: string; hostname?: string;
+  cpuModel?: string; cores?: number; frequency?: string; cache?: string; bogomips?: string }
+export type HostStats = { cpu?: number; uptime?: string; memory?: string; memoryPercent?: number; swap?: string; swapPercent?: number; disk?: string; load?: string;
+  responseMs?: number; processes: HostProcess[]; mounts: MountUsage[]; interfaces: InterfaceRate[];
+  system: SystemProfile; cpuBreakdown?: number[]; ram?: MemoryUse; swapSpace?: MemoryUse }
 export const diagnosticSchema = z.enum(['system', 'network', 'routes', 'trace'])
 export type Diagnostic = z.infer<typeof diagnosticSchema>
 export type DiagnosticSection = { title: string; text?: string; columns?: string[]; rows?: string[][] }
@@ -95,6 +108,10 @@ export interface DesktopApi {
   resizeSession(id: string, cols: number, rows: number): void
   closeSession(id: string): Promise<void>
   onSession(listener: (event: SessionEvent) => void): () => void
+  readTerminalClipboard(): Promise<string>
+  writeTerminalClipboard(value: string): Promise<void>
+  terminalMenu(hasSelection: boolean, connected: boolean): Promise<TerminalMenuAction | null>
+  toggleFullScreen(): Promise<boolean>
   onTransfer(listener: (event: Transfer) => void): () => void
   directory(id: string, path: string): Promise<Directory>
   readFile(id: string, path: string): Promise<FileEdit>
@@ -102,9 +119,22 @@ export interface DesktopApi {
   mkdir(id: string, parent: string, name: string): Promise<void>
   rename(id: string, parent: string, oldName: string, newName: string): Promise<void>
   removeFile(id: string, path: string, directory: boolean): Promise<void>
+  removeTree(id: string, path: string): Promise<void>
+  createFile(id: string, parent: string, name: string): Promise<void>
+  chmod(id: string, path: string, mode: number): Promise<void>
+  fileMenu(kind?: FileEntry['kind']): Promise<FileMenuAction | null>
+  copyRemotePath(path: string): Promise<void>
+  processMenu(hasCommand: boolean, hasExecutable: boolean): Promise<ProcessMenuAction | null>
+  copyProcessText(value: string): Promise<void>
+  archive(id: string, path: string): Promise<boolean>
+  chooseEditor(): Promise<string | null>
+  openRemote(id: string, path: string, mode: 'external' | 'system'): Promise<string | null>
+  finishExternal(handle: string, save: boolean): Promise<void>
   upload(id: string, path: string): Promise<boolean>
   download(id: string, path: string): Promise<boolean>
   stats(id: string): Promise<HostStats>
+  processes(id: string): Promise<HostProcess[]>
+  copySshAddress(id: string): Promise<void>
   diagnostic(id: string, kind: Diagnostic): Promise<DiagnosticSection[]>
   forwards(id: string): Promise<Forward[]>
   addForward(id: string, port: number, target: string, targetPort: number): Promise<Forward>

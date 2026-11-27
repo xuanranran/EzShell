@@ -3,12 +3,12 @@ import { isIP } from 'node:net'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import type { Client, ClientChannel } from 'ssh2'
-import type { Diagnostic, DiagnosticSection, HostStats } from '../shared/api'
+import type { Diagnostic, DiagnosticSection, HostProcess, HostStats, InterfaceRate, MountUsage } from '../shared/api'
 
 const runLocal = promisify(execFile)
 const outputLimit = 512 * 1024
 
-function readRemote(client: Client, command: string, signal: AbortSignal) {
+function readRemote(client: Client, command: string, signal: AbortSignal, onFirstOutput?: (latency: number) => void) {
   return new Promise<string>((resolve, reject) => {
     let channel: ClientChannel | undefined
     let done = false
@@ -25,11 +25,13 @@ function readRemote(client: Client, command: string, signal: AbortSignal) {
     const timeout = setTimeout(() => finish(new Error('远程诊断请求超时。')), 12000)
     if (signal.aborted) { abort(); return }
     signal.addEventListener('abort', abort, { once: true })
+    const sent = performance.now()
     client.exec(`LC_ALL=C; export LC_ALL; ${command}`, (error, stream) => {
       if (error) { finish(error); return }
       if (done) { stream.close(); return }
       channel = stream
       stream.setEncoding('utf8')
+      if (onFirstOutput) stream.once('data', () => onFirstOutput(Math.round(performance.now() - sent)))
       stream.on('data', (chunk: string) => {
         text += chunk
         if (text.length > outputLimit) finish(new Error('远程诊断结果过大。'))
@@ -50,26 +52,152 @@ function percent(total: number, used: number) {
   return total > 0 ? Math.max(0, Math.min(100, Math.round(used / total * 100))) : undefined
 }
 
-export async function measureHost(client: Client, signal: AbortSignal): Promise<HostStats> {
+// /proc also works with the reduced ps supplied by BusyBox and OpenWrt.
+const processSample = String.raw`'
+  FILENAME ~ /passwd$/ { split($0, entry, ":"); users[entry[3]] = entry[1]; next }
+  /^[0-9]+ \(/ {
+    split(FILENAME, filename, "/"); pid = filename[3]; tail = $0; sub(/^.*\) /, "", tail);
+    name = $0; sub(/^[0-9]+ \(/, "", name); sub(/\) [^)]*$/, "", name); gsub(/[[:cntrl:]]/, " ", name);
+    split(tail, stat, " "); if (stat[20] == "") next;
+    if (!details) { printf "%s\t%s\t%.0f\n", pid, stat[20], stat[12] + stat[13]; next }
+    status = "/proc/" pid "/status"; uid = ""; rss = "";
+    while ((getline field < status) > 0) {
+      split(field, data, " "); if (data[1] == "Uid:") uid = data[2];
+      if (data[1] == "VmRSS:") { rss = data[2]; break }
+    }
+    close(status);
+    printf "%s\t%s\t%.0f\t%s\t%s\t%s\n", pid, stat[20], stat[12] + stat[13], (uid in users ? users[uid] : uid), rss, name;
+  }'`
+
+const sampleCommands = [
+  'echo ---cpu---; grep "^cpu " /proc/stat; echo ---cores---; grep -c "^cpu[0-9]" /proc/stat',
+  `echo ---ticks---; awk -v details=0 ${processSample} /proc/[0-9]*/stat 2>/dev/null`,
+  'echo ---netstart---; cat /proc/net/dev; echo ---start---; cut -d " " -f 1 /proc/uptime',
+  'sleep 1; echo ---end---; cut -d " " -f 1 /proc/uptime; echo ---netend---; cat /proc/net/dev',
+  'echo ---cpuend---; grep "^cpu " /proc/stat',
+  `echo ---process---; awk -v details=1 ${processSample} /etc/passwd /proc/[0-9]*/stat 2>/dev/null`,
+]
+
+function cpuTotals(output: Map<string, string>) {
+  const cpu = (line: string | undefined) => line?.trim().split(/\s+/).slice(1, 9).map(Number) ?? []
+  const [legacyFirst, legacySecond] = (output.get('cpu') ?? '').split('\n')
+  const first = cpu(legacyFirst)
+  const second = cpu(output.get('cpuend') ?? legacySecond)
+  if (first.length < 4 || first.length !== second.length) return undefined
+  const delta = second.map((value, i) => Math.max(0, value - first[i]))
+  const elapsed = delta.reduce((sum, value) => sum + value, 0)
+  const idle = delta[3] + (delta[4] ?? 0)
+  return elapsed > 0 ? { elapsed, idle, breakdown: delta.map(value => Math.round(value / elapsed * 1000) / 10) } : undefined
+}
+
+function parseProcessRows(output: Map<string, string>): HostProcess[] {
+  const previous = new Map((output.get('ticks') ?? '').split('\n').map(line => {
+    const [pid, started, ticks] = line.split('\t')
+    return [`${pid}:${started}`, Number(ticks)]
+  }))
+  const commands = new Map((output.get('args') ?? '').split('\n').flatMap(line => {
+    const record = /^\s*(\d+)\s+(.*)$/.exec(line)
+    return record ? [[Number(record[1]), record[2]] as const] : []
+  }))
+  const paths = new Map((output.get('exes') ?? '').split('\n').flatMap(line => {
+    const record = /^(\d+)\t(.+)$/.exec(line)
+    return record ? [[Number(record[1]), record[2]] as const] : []
+  }))
+  const elapsed = cpuTotals(output)?.elapsed
+  const cores = Number(output.get('cores')) || 1
+  return (output.get('process') ?? '').split('\n').flatMap(line => {
+    const [id, started, ticks, user, memory, name] = line.split('\t')
+    if (!/^\d+$/.test(id) || !started || !name) return []
+    const pid = Number(id)
+    const prior = previous.get(`${id}:${started}`)
+    const delta = prior === undefined ? NaN : Number(ticks) - prior
+    const cpu = elapsed && delta >= 0 ? Math.round(delta / elapsed * cores * 1000) / 10 : undefined
+    return [{ pid, name, user: user || '—', memoryKiB: /^\d+$/.test(memory) ? Number(memory) : undefined,
+      cpu, command: commands.get(pid), executable: paths.get(pid) }]
+  })
+}
+
+function mounts(text: string): MountUsage[] {
+  return text.split('\n').flatMap(line => {
+    const row = /^(.+?)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)%\s+(.+)$/.exec(line)
+    return row ? [{ device: row[1], totalKiB: Number(row[2]), usedKiB: Number(row[3]), availableKiB: Number(row[4]), percent: Number(row[5]), path: row[6] }] : []
+  })
+}
+
+function interfaceRates(output: Map<string, string>): InterfaceRate[] {
+  const parse = (text: string | undefined) => new Map((text ?? '').split('\n').flatMap(line => {
+    const match = /^\s*(.+):\s*(\d+(?:\s+\d+){15})\s*$/.exec(line)
+    if (!match) return []
+    const counters = match[2].split(/\s+/).map(Number)
+    return [[match[1].trim(), { receive: counters[0], transmit: counters[8] }] as const]
+  }))
+  const interval = Number(output.get('end')) - Number(output.get('start'))
+  if (!(interval > 0)) return []
+  const initial = parse(output.get('netstart'))
+  return [...parse(output.get('netend'))].flatMap(([name, now]) => {
+    const previous = initial.get(name)
+    return previous ? [{ name, receivedBytes: now.receive, sentBytes: now.transmit, receive: Math.max(0, (now.receive - previous.receive) / interval),
+      transmit: Math.max(0, (now.transmit - previous.transmit) / interval) }] : []
+  })
+}
+
+export type HostSamplingState = { previous?: Map<string, string> }
+
+export async function measureHost(client: Client, signal: AbortSignal, sampling: HostSamplingState): Promise<HostStats> {
+  let responseMs: number | undefined
   const output = sections(await readRemote(client, [
-    'echo ---uptime---; uptime', 'echo ---mem---; cat /proc/meminfo',
-    'echo ---disk---; df -Pk / | tail -n 1', 'echo ---load---; cat /proc/loadavg',
-    "echo ---cpu---; if [ -r /proc/stat ]; then grep '^cpu ' /proc/stat; sleep 1; grep '^cpu ' /proc/stat; fi",
-  ].join('; '), signal))
+    'echo ---uptime---; uptime -p 2>/dev/null || uptime', 'echo ---mem---; cat /proc/meminfo 2>/dev/null',
+    'echo ---disk---; df -Pk 2>/dev/null', 'echo ---load---; cat /proc/loadavg 2>/dev/null',
+    'echo ---platform---; uname -s; uname -r; uname -m; uname -n; uname -v',
+    "echo ---distribution---; sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null",
+    'echo ---cpuinfo---; head -n 80 /proc/cpuinfo 2>/dev/null', sampleCommands[0], sampleCommands[5],
+    'echo ---netend---; cat /proc/net/dev 2>/dev/null; echo ---clock---; cut -d " " -f 1 /proc/uptime 2>/dev/null',
+  ].join('; '), signal, latency => { responseMs = latency }))
+  const previous = sampling.previous
+  sampling.previous = new Map(output)
+  if (previous) {
+    output.set('cpuend', output.get('cpu') ?? '')
+    output.set('cpu', previous.get('cpu') ?? '')
+    output.set('ticks', previous.get('process') ?? '')
+    output.set('netstart', previous.get('netend') ?? '')
+    output.set('start', previous.get('clock') ?? '')
+    output.set('end', output.get('clock') ?? '')
+  }
   const mem = new Map([...String(output.get('mem') ?? '').matchAll(/^([A-Za-z()]+):\s+(\d+)/gm)].map(match => [match[1], Number(match[2])]))
   const total = mem.get('MemTotal') ?? 0
   const available = mem.get('MemAvailable') ?? ((mem.get('MemFree') ?? 0) + (mem.get('Buffers') ?? 0) + (mem.get('Cached') ?? 0))
   const used = Math.max(0, total - available)
   const swap = mem.get('SwapTotal') ?? 0
   const swapUsed = Math.max(0, swap - (mem.get('SwapFree') ?? 0))
-  const [first, second] = (output.get('cpu') ?? '').split('\n').map(line => line.trim().split(/\s+/).slice(1, 9).map(Number))
-  const elapsed = first && second && second.reduce((sum, value, i) => sum + value - first[i], 0)
-  const idle = first && second && (second[3] + (second[4] ?? 0)) - (first[3] + (first[4] ?? 0))
+  const cpu = cpuTotals(output)
+  const mounted = mounts(output.get('disk') ?? '')
+  const root = mounted.find(item => item.path === '/')
   const mib = (value: number) => Math.round(value / 1024)
+  const [kernel, release, architecture, hostname, build] = (output.get('platform') ?? '').split('\n')
+  const hardware = output.get('cpuinfo') ?? ''
+  const field = (name: string) => new RegExp(`^(?:${name})\\s*:\\s*(.+)$`, 'im').exec(hardware)?.[1].trim()
+  const frequency = field('cpu MHz')
+  const memoryUse = (totalKiB: number, usedKiB: number, availableKiB: number) => ({ totalKiB, usedKiB, availableKiB, percent: percent(totalKiB, usedKiB) ?? 0 })
   return { uptime: output.get('uptime'), load: output.get('load')?.split(/\s+/).slice(0, 3).join(' '),
-    disk: output.get('disk')?.match(/\b\d+%/)?.[0], memory: total ? `${mib(used)} / ${mib(total)} MiB` : undefined,
+    disk: root ? `${root.percent}%` : undefined, memory: total ? `${mib(used)} / ${mib(total)} MiB` : undefined,
     memoryPercent: percent(total, used), swap: mem.has('SwapTotal') ? `${mib(swapUsed)} / ${mib(swap)} MiB` : undefined,
-    swapPercent: mem.has('SwapTotal') ? percent(swap, swapUsed) ?? 0 : undefined, cpu: elapsed && idle !== undefined ? percent(elapsed, elapsed - idle) : undefined }
+    swapPercent: mem.has('SwapTotal') ? percent(swap, swapUsed) ?? 0 : undefined, cpu: cpu && percent(cpu.elapsed, cpu.elapsed - cpu.idle),
+    responseMs, processes: parseProcessRows(output).sort((a, b) => (b.cpu ?? -1) - (a.cpu ?? -1) || (b.memoryKiB ?? 0) - (a.memoryKiB ?? 0)).slice(0, 5),
+    mounts: mounted, interfaces: interfaceRates(output), cpuBreakdown: cpu?.breakdown,
+    ram: total ? memoryUse(total, used, available) : undefined, swapSpace: mem.has('SwapTotal') ? memoryUse(swap, swapUsed, swap - swapUsed) : undefined,
+    system: { distribution: output.get('distribution')?.replace(/^"|"$/g, '') || build, kernel, release, architecture, hostname,
+      cpuModel: field('model name|Hardware|uarch') || /^Processor\s*:\s*([^0-9\s].+)$/m.exec(hardware)?.[1], cores: Number(output.get('cores')) || undefined,
+      frequency: frequency ? `${frequency} MHz` : undefined, cache: field('cache size'), bogomips: field('bogomips') } }
+}
+
+export async function readProcesses(client: Client, signal: AbortSignal) {
+  const command = [...sampleCommands,
+    'echo ---args---; (ps -ww -eo pid=,args= 2>/dev/null || ps w -o pid,args 2>/dev/null) | cut -c 1-1024',
+    'echo ---exes---; for file in /proc/[0-9]*/exe; do pid=${file#/proc/}; pid=${pid%/exe}; exe=$(readlink "$file" 2>/dev/null) && printf "%s\\t%s\\n" "$pid" "$exe"; done',
+  ].join('; ')
+  const output = parseProcessRows(sections(await readRemote(client, command, signal)))
+  if (!output.length) throw new Error('无法读取进程列表。此功能需要远端系统提供 Linux /proc。')
+  return output
 }
 
 const reports = {
@@ -126,10 +254,11 @@ export async function traceRoute(host: string, signal: AbortSignal): Promise<Dia
         return sample ? [`${sample} ms`] : []
       }) : [...details.matchAll(/(<?\s*\d+(?:\.\d+)?)\s*ms\b/g)].map(value => `${value[1].trim()} ms`)
       const missed = details.split('*').length - 1
-      return [hop, addresses.join(', ') || '—', timings.join('  ') || '—', String(missed)]
+      const samples = timings.length + missed
+      return [hop, addresses.join(', ') || '*', timings.join('  ') || '—', samples ? `${Math.round(missed * 100 / samples)}%` : '—']
     })
     const title = `本机到 ${host} 的追踪`
-    return [rows.length ? { title, columns: ['跳数', '地址', '往返耗时', '未响应次数'], rows }
+    return [rows.length ? { title, columns: ['跳数', 'IP 地址', '延迟', '丢包率'], rows }
       : { title, text: '路由追踪未返回跳点。' }]
   }
   try {

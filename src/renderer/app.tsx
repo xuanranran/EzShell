@@ -1,19 +1,23 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { Cable, Check, ChevronDown, ChevronRight, CircleHelp, Cloud, Code2, Download, Folder, FolderOpen, HardDrive, KeyRound, Monitor, Pencil, Plus, Search, Server, Settings2, TerminalSquare, Trash2, X } from 'lucide-react'
-import { localShellSchema, shellLabels, type DesktopApi, type Diagnostic, type Host, type HostInput, type ImportedTheme, type ImportSource, type LocalShell, type QuickCommand, type Resources, type Secret, type Workspace } from '../shared/api'
+import { Activity, Cable, Check, ChevronDown, ChevronRight, CircleHelp, Cloud, Code2, Download, Folder, FolderOpen, HardDrive, Keyboard, KeyRound, Minimize2, Monitor, Pencil, Plus, Search, Server, Settings2, TerminalSquare, Trash2, X } from 'lucide-react'
+import { localShellSchema, shellLabels, type DesktopApi, type Host, type HostInput, type ImportedTheme, type ImportSource, type LocalShell, type QuickCommand, type Resources, type Secret, type Workspace } from '../shared/api'
 import { TerminalPane, cleanError, type Tab, type TermControl } from './terminal'
 import { importedColors, themes } from './themes'
-import { DiagnosticView, HostMonitor, Inspector, diagnosticTitles, type FileOpen } from './inspector'
+import { Inspector, type FileOpen } from './inspector'
+import { DiagnosticView, HostMonitor, SystemView, diagnosticTitles, useHostStats, type DiagnosticPane } from './host-monitor'
 import { ResourcesDialog } from './resources'
+import { loadBindings, mouseActions, readMouseAction, readShortcut, ShortcutDialog, type MouseAction } from './terminal-input'
 
 declare global { interface Window { workbench: DesktopApi } }
 
 type DialogState =
   | { kind: 'host'; host?: Host }
-  | { kind: 'auth'; host: Host }
+  | { kind: 'auth'; host: Host; replace?: Tab }
   | { kind: 'command'; command?: QuickCommand }
   | { kind: 'cloud' }
   | { kind: 'import' }
+  | { kind: 'connections' }
+  | { kind: 'shortcuts' }
   | { kind: 'settings' }
   | { kind: 'resources'; mode: 'keys' | 'proxies' }
   | { kind: 'delete'; host: Host }
@@ -36,7 +40,11 @@ export function App() {
   const [input, setInput] = useState('')
   const [search, setSearch] = useState(false)
   const [inspector, setInspector] = useState(true)
-  const [diagnostic, setDiagnostic] = useState<Exclude<Diagnostic, 'trace'>>()
+  const [fullscreen, setFullscreen] = useState(false)
+  const [bindings, setBindings] = useState(loadBindings)
+  const [middle, setMiddle] = useState<MouseAction>(() => readMouseAction('terminal-middle', 'paste'))
+  const [right, setRight] = useState<MouseAction>(() => readMouseAction('terminal-right', 'menu'))
+  const [diagnostic, setDiagnostic] = useState<DiagnosticPane>()
   const [dockHeight, setDockHeight] = useState(33)
   const primary = useRef<HTMLElement>(null)
   const [cwd, setCwd] = useState<Record<string, string>>({})
@@ -50,6 +58,8 @@ export function App() {
   const [editing, setEditing] = useState<FileOpen>()
   const terms = useRef(new Map<string, TermControl>())
   const tab = tabs.find(item => item.id === active)
+  const sshTab = tab?.address && tab.status === 'ready' ? tab : undefined
+  const monitor = useHostStats(sshTab?.id)
   const showDiagnostic = diagnostic && tab?.status === 'ready' ? diagnostic : undefined
   const control = (id: string) => terms.current.get(id)
   const message = (error: unknown) => setNotice({ type: 'error', text: cleanError(error) })
@@ -75,17 +85,6 @@ export function App() {
     const timer = setTimeout(() => setNotice(undefined), notice.type === 'error' ? 7500 : 4000)
     return () => clearTimeout(timer)
   }, [notice])
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.ctrlKey && event.shiftKey && event.code === 'KeyF' && active) {
-        event.preventDefault()
-        setSearch(value => !value)
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [active])
-
   const groups = new Map<string, Host[]>()
   for (const host of [...workspace.hosts].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))) {
     if (query && ![host.name, host.host, host.username, host.group].join(' ').toLowerCase().includes(query.toLowerCase())) continue
@@ -93,20 +92,73 @@ export function App() {
     groups.set(key, [...(groups.get(key) ?? []), host])
   }
 
-  function create(host?: Host, secret?: Secret) {
-    const next: Tab = { id: crypto.randomUUID(), title: host?.name ?? (localShell === 'default' ? '本地终端' : shellLabels[localShell]), hostId: host?.id,
-      detail: host ? `${host.username}@${host.host}` : shellLabels[localShell], localShell: host ? undefined : localShell, secret, status: 'opening' }
-    setTabs(items => [...items, next])
-    setActive(next.id)
-    setDialog(undefined)
+  function selectTab(id: string) {
+    setActive(id)
     setSearch(false)
     setDiagnostic(undefined)
+  }
+
+  function create(host?: Host, secret?: Secret, replace?: Tab) {
+    const shell = replace?.localShell ?? localShell
+    const next: Tab = { id: crypto.randomUUID(), title: host?.name ?? (shell === 'default' ? '本地终端' : shellLabels[shell]), hostId: host?.id,
+      detail: host ? `${host.username}@${host.host}` : shellLabels[shell], address: host?.host, viaRelay: !!(host?.jumpId || host?.proxyId),
+      localShell: host ? undefined : shell, secret, status: 'opening' }
+    setTabs(items => replace ? items.map(item => item.id === replace.id ? next : item) : [...items, next])
+    if (replace) setCwd(current => { const next = { ...current }; delete next[replace.id]; return next })
+    selectTab(next.id)
+    setDialog(undefined)
   }
 
   function connect(host: Host) {
     if (host.auth === 'agent') create(host)
     else setDialog({ kind: 'auth', host })
   }
+
+  function reconnect(session: Tab) {
+    if (session.status !== 'closed' && session.status !== 'error') return
+    if (!session.hostId) { create(undefined, undefined, session); return }
+    const host = workspace.hosts.find(item => item.id === session.hostId)
+    if (!host) { message('该连接已从连接管理中移除。'); return }
+    if (host.auth === 'agent') create(host, undefined, session)
+    else setDialog({ kind: 'auth', host, replace: session })
+  }
+
+  const toggleFullScreen = () => { void api().toggleFullScreen().then(setFullscreen).catch(message) }
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.isComposing || event.getModifierState('AltGraph') || dialog || editing || document.querySelector('dialog[open]')) return
+      const target = event.target instanceof HTMLElement ? event.target : undefined
+      const inTerminal = target?.closest('.terminal-pane') || target === document.body
+      const shortcut = readShortcut(event, bindings)
+      const digit = /^(?:Digit|Numpad)([1-9])$/.exec(event.code)?.[1]
+      if (digit && (event.altKey !== event.metaKey) && !event.ctrlKey && !event.shiftKey && tabs[Number(digit) - 1]) {
+        event.preventDefault(); event.stopPropagation()
+        if (!event.repeat) selectTab(tabs[Number(digit) - 1].id)
+        return
+      }
+      if (!shortcut || (shortcut === 'reconnect' && (!tab || !inTerminal || showDiagnostic || !['closed', 'error'].includes(tab.status)))) return
+      if ((shortcut === 'copy' || shortcut === 'paste') && (!tab || !inTerminal || showDiagnostic)) return
+      if ((shortcut === 'find' || shortcut === 'fullscreen' || shortcut === 'close') && !tab && !fullscreen) return
+      event.preventDefault(); event.stopPropagation()
+      if (event.repeat) return
+      if (shortcut === 'connections') setDialog({ kind: 'connections' })
+      else if (shortcut === 'fullscreen') toggleFullScreen()
+      else if (shortcut === 'previous' || shortcut === 'next') {
+        if (tabs.length > 0) {
+          const index = tabs.findIndex(item => item.id === active)
+          selectTab(tabs[(index + tabs.length + (shortcut === 'next' ? 1 : -1)) % tabs.length].id)
+        }
+      } else if (tab) {
+        if (shortcut === 'reconnect') reconnect(tab)
+        else if (shortcut === 'close') close(tab.id)
+        else if (shortcut === 'find') { setDiagnostic(undefined); setSearch(value => !value) }
+        else void control(tab.id)?.[shortcut]().catch(message)
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  })
 
   function close(id: string) {
     api().closeSession(id).catch(message)
@@ -142,7 +194,7 @@ export function App() {
     control(tab.id)?.focus()
   }
 
-  return <div className="app">
+  return <div className={fullscreen ? 'app terminal-fullscreen' : 'app'}>
     <header className="titlebar">
       <div className="brand"><span className="brand-mark"><TerminalSquare size={19} /></span><strong>Shell Workbench</strong></div>
       <div className="title-actions">
@@ -151,41 +203,20 @@ export function App() {
       </div>
     </header>
     <main className="workspace">
-      <aside className="sidebar" aria-label="连接列表">
-        <div className="sidebar-heading"><h1>连接</h1><div className="actions">
-          <button className="icon-button" title="导入连接" onClick={() => setDialog({ kind: 'import' })}><FolderOpen size={17} /></button>
-          <button className="icon-button strong" title="新建 SSH 连接" onClick={() => setDialog({ kind: 'host' })}><Plus size={17} /></button>
-        </div></div>
-        <label className="filter"><Search size={15} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索名称或主机" aria-label="搜索连接" /></label>
-        <button className="local-link" onClick={() => create()}><Monitor size={17} /><span>本地终端</span><Plus size={14} /></button>
-        <div className="profile-list">
-          {[...groups.entries()].map(([group, hosts]) => <section className="profile-group" key={group}>
-            <button className="group-toggle" onClick={() => setCollapsed(prev => {
-              const next = new Set(prev)
-              if (next.has(group)) next.delete(group); else next.add(group)
-              return next
-            })} aria-expanded={!collapsed.has(group)}>
-              {collapsed.has(group) ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-              <Folder size={14} /><span>{group}</span><small>{hosts.length}</small>
-            </button>
-            {(!collapsed.has(group) || query) && hosts.map(host => <div key={host.id} className="profile-row">
-              <button className="profile-connect" onClick={() => connect(host)}>
-                <Server size={15} /><div><strong>{host.name}</strong><small>{host.username}@{host.host}</small></div>
-              </button>
-              <button className="icon-button profile-edit" title={`编辑 ${host.name}`} onClick={() => setDialog({ kind: 'host', host })}><Pencil size={13} /></button>
-            </div>)}
-          </section>)}
-          {workspace.hosts.length > 0 && groups.size === 0 && <p className="muted sidebar-note">没有匹配的连接。</p>}
-        </div>
-        {tab?.hostId && tab.status === 'ready' && <HostMonitor key={tab.id} id={tab.id} detail={tab.detail} selected={diagnostic} onOpen={setDiagnostic} />}
+      <aside className="sidebar" aria-label="主机侧栏">
+        <div className="sidebar-heading"><h1 title={sshTab?.title}><Activity size={15} /> {sshTab?.title ?? '主机监控'}</h1></div>
+        {sshTab ? <HostMonitor key={sshTab.id} id={sshTab.id} address={sshTab.address!} selected={diagnostic} onOpen={setDiagnostic} onProblem={message} monitor={monitor} /> :
+          <div className="monitor-idle"><p className="monitor-note">连接 SSH 后显示主机指标。</p></div>}
         <div className="sidebar-foot"><span className="small-dot" /> 本地工作区<span className="count">{workspace.hosts.length} 个连接</span></div>
       </aside>
       <section ref={primary} className="primary" aria-label="终端工作区">
         <div className="tab-row">
+          <button className="icon-button connection-launcher" title="连接管理" aria-label="连接管理" aria-haspopup="dialog"
+            onClick={() => setDialog({ kind: 'connections' })}><FolderOpen size={19} /></button>
           <div className="tabs" role="tablist" aria-label="会话">
             {tabs.length === 0 && <span className="tab-placeholder"><TerminalSquare size={16} /> 工作台</span>}
             {tabs.map(item => <div key={item.id} className={active === item.id && !showDiagnostic ? 'session-tab current' : 'session-tab'}>
-              <button role="tab" aria-selected={active === item.id && !showDiagnostic} onClick={() => { setActive(item.id); setSearch(false); setDiagnostic(undefined) }}>
+              <button role="tab" aria-selected={active === item.id && !showDiagnostic} onClick={() => selectTab(item.id)}>
                 <span className={'session-dot ' + item.status} />{item.title}
               </button>
               <button className="icon-button" title={`关闭 ${item.title}`} onClick={() => close(item.id)}><X size={13} /></button>
@@ -196,7 +227,8 @@ export function App() {
             </div>}
           </div>
           <button className="icon-button" title="新建本地标签页" onClick={() => create()}><Plus size={17} /></button>
-          {tab && <button className="icon-button" title="搜索终端 (Ctrl+Shift+F)" onClick={() => setSearch(value => !value)}><Search size={15} /></button>}
+          {tab && <button className="icon-button" title="搜索终端" onClick={() => { setDiagnostic(undefined); setSearch(value => !value) }}><Search size={15} /></button>}
+          {fullscreen && <button className="icon-button" title="退出全屏" onClick={toggleFullScreen}><Minimize2 size={15} /></button>}
           <button className={inspector ? 'icon-button toggled' : 'icon-button'} title="切换工具面板" aria-pressed={inspector}
             onClick={() => setInspector(value => !value)}><HardDrive size={16} /></button>
         </div>
@@ -206,7 +238,8 @@ export function App() {
             <h2>打开一个会话</h2>
             <p>连接 SSH 主机，或从本机终端开始。</p>
             <div className="welcome-actions">
-              <button className="accent-button" onClick={() => setDialog({ kind: 'host' })}><Plus size={16} /> 新建 SSH 连接</button>
+              {workspace.hosts.length ? <button className="accent-button" onClick={() => setDialog({ kind: 'connections' })}><FolderOpen size={16} /> 打开连接</button> :
+                <button className="accent-button" onClick={() => setDialog({ kind: 'host' })}><Plus size={16} /> 新建 SSH 连接</button>}
               <button className="muted-button" onClick={() => create()}><Monitor size={16} /> 打开本地终端</button>
             </div>
             {workspace.hosts.length === 0 && <button className="import-link" onClick={() => setDialog({ kind: 'import' })}><FolderOpen size={14} /> 导入已有连接</button>}
@@ -214,17 +247,19 @@ export function App() {
           {tabs.map(item => <TerminalPane key={item.id} ref={instance => {
             if (instance) terms.current.set(item.id, instance); else terms.current.delete(item.id)
           }} tab={item} active={active === item.id && !showDiagnostic} theme={terminalTheme} size={size} search={search}
+          middle={middle} right={right} onFind={() => setSearch(true)} onReconnect={() => reconnect(item)}
           onSearchClose={() => { setSearch(false); control(item.id)?.focus() }}
           onCwd={path => setCwd(current => ({ ...current, [item.id]: path }))} onError={message} />)}
-          {showDiagnostic && tab && <DiagnosticView key={`${tab.id}:${showDiagnostic}`} id={tab.id} kind={showDiagnostic} />}
+          {showDiagnostic === 'system' ? <SystemView monitor={monitor} /> : showDiagnostic && tab &&
+            <DiagnosticView key={`${tab.id}:${showDiagnostic}`} id={tab.id} kind={showDiagnostic} address={tab.address} viaRelay={tab.viaRelay} />}
         </div>
-        <form className="composer" onSubmit={event => { event.preventDefault(); sendCommand(input) }}>
+        {!showDiagnostic && <form className="composer" onSubmit={event => { event.preventDefault(); sendCommand(input) }}>
           <Code2 size={18} />
           <input aria-label="命令输入" value={input} onChange={event => setInput(event.target.value)} list="command-history"
             placeholder={tab?.status === 'ready' ? '输入命令，回车发送并保存到历史' : '连接后可在这里输入命令'} disabled={tab?.status !== 'ready'} />
           <datalist id="command-history">{workspace.history.slice(0, 60).map(command => <option key={command} value={command} />)}</datalist>
           <button className="muted-button" disabled={!input.trim() || tab?.status !== 'ready'} type="submit">发送 <span className="shortcut">↵</span></button>
-        </form>
+        </form>}
         {inspector && <>
           <div className="dock-handle" role="separator" aria-label="调整工具面板高度" aria-orientation="horizontal"
             aria-valuemin={24} aria-valuemax={64} aria-valuenow={dockHeight} tabIndex={0}
@@ -260,10 +295,37 @@ export function App() {
       onDelete={host => setDialog({ kind: 'delete', host })} onSave={async (host, secret) => {
         await api().saveHost(host, secret); await refresh(); setDialog(undefined)
       }} />}
-    {dialog?.kind === 'auth' && <AuthDialog host={dialog.host} onClose={() => setDialog(undefined)} onConnect={create} />}
+    {dialog?.kind === 'auth' && <AuthDialog host={dialog.host} onClose={() => setDialog(undefined)}
+      onConnect={(host, secret) => create(host, secret, dialog.replace)} />}
     {dialog?.kind === 'command' && <CommandDialog command={dialog.command} onClose={() => setDialog(undefined)}
       onSave={async input => { await api().saveCommand(input); await refresh(); setDialog(undefined) }}
       onRemove={async id => { await api().removeCommand(id); await refresh(); setDialog(undefined) }} />}
+    {dialog?.kind === 'connections' && <Modal title="连接管理" onClose={() => setDialog(undefined)}>
+      <label className="filter"><Search size={15} /><input autoFocus value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索名称或主机" aria-label="搜索连接" /></label>
+      <div className="profile-list connection-profiles">
+        {[...groups.entries()].map(([group, hosts]) => <section className="profile-group" key={group}>
+          <button className="group-toggle" onClick={() => setCollapsed(prev => {
+            const next = new Set(prev)
+            if (next.has(group)) next.delete(group); else next.add(group)
+            return next
+          })} aria-expanded={!collapsed.has(group) || !!query}>
+            {collapsed.has(group) && !query ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+            <Folder size={14} /><span>{group}</span><small>{hosts.length}</small>
+          </button>
+          {(!collapsed.has(group) || query) && hosts.map(host => <div key={host.id} className="profile-row">
+            <button className="profile-connect" onClick={() => connect(host)}>
+              <Server size={15} /><div><strong>{host.name}</strong><small>{host.username}@{host.host}</small></div>
+            </button>
+            <button className="icon-button profile-edit" title={`编辑 ${host.name}`} onClick={() => setDialog({ kind: 'host', host })}><Pencil size={13} /></button>
+          </div>)}
+        </section>)}
+        {groups.size === 0 && <p className="muted sidebar-note">{workspace.hosts.length ? '没有匹配的连接。' : '还没有保存的连接。'}</p>}
+      </div>
+      <div className="dialog-actions">
+        <button className="muted-button" title="导入连接" onClick={() => setDialog({ kind: 'import' })}><FolderOpen size={15} /> 导入连接</button>
+        <button className="accent-button" onClick={() => setDialog({ kind: 'host' })}><Plus size={15} /> 新建 SSH 连接</button>
+      </div>
+    </Modal>}
     {dialog?.kind === 'import' && <ImportDialog onClose={() => setDialog(undefined)} onImport={importProfiles} />}
     {dialog?.kind === 'delete' && <Modal title="删除连接" onClose={() => setDialog(undefined)}>
       <p>从本地工作区删除「{dialog.host.name}」？</p>
@@ -300,8 +362,13 @@ export function App() {
           {!shells.includes(localShell) && <option value={localShell}>{shellLabels[localShell]}（未检测到）</option>}
           {shells.map(shell => <option key={shell} value={shell}>{shellLabels[shell]}</option>)}
         </select></label>
+        {([["鼠标中键", 'terminal-middle', middle, setMiddle], ["鼠标右键", 'terminal-right', right, setRight]] as const).map(([label, key, value, change]) =>
+          <label key={key}>{label}<select value={value} onChange={event => {
+            const next = event.target.value as MouseAction; change(next); localStorage.setItem(key, next)
+          }}>{Object.entries(mouseActions).map(([action, text]) => <option key={action} value={action}>{text}</option>)}</select></label>)}
       </div>
       <div className="settings-resources">
+        <button className="muted-button" onClick={() => setDialog({ kind: 'shortcuts' })}><Keyboard size={15} /> 快捷键</button>
         <button className="muted-button" onClick={() => setDialog({ kind: 'resources', mode: 'keys' })}><KeyRound size={15} /> 密钥管理</button>
         <button className="muted-button" onClick={() => setDialog({ kind: 'resources', mode: 'proxies' })}><Cable size={15} /> 代理服务器</button>
       </div>
@@ -312,6 +379,8 @@ export function App() {
         <button className="accent-button" onClick={() => setDialog(undefined)}>完成</button>
       </div>
     </Modal>}
+    {dialog?.kind === 'shortcuts' && <ShortcutDialog bindings={bindings} onClose={() => setDialog({ kind: 'settings' })}
+      onChange={value => { setBindings(value); localStorage.setItem('terminal-shortcuts', JSON.stringify(value)) }} />}
     {dialog?.kind === 'resources' && <ResourcesDialog key={dialog.mode} mode={dialog.mode} resources={resources}
       onClose={() => setDialog({ kind: 'settings' })} onChange={() => api().resources().then(setResources)} />}
     {editing && <Suspense fallback={null}><TextEditor key={`${editing.id}:${editing.path}`} file={editing} onClose={() => setEditing(undefined)} /></Suspense>}

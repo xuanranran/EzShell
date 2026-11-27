@@ -1,22 +1,25 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { createWriteStream } from 'node:fs'
 import { readFile, rename, rm, stat } from 'node:fs/promises'
 import { createServer, type Server, type Socket } from 'node:net'
 import path from 'node:path'
 import { homedir } from 'node:os'
+import { pipeline } from 'node:stream/promises'
 import { Client, type ClientChannel, type ConnectConfig, type FileEntryWithStats, type SFTPWrapper } from 'ssh2'
 import { spawn, type IPty } from 'node-pty'
-import type { Diagnostic, Directory, FileEdit, Forward, Host, HostStats, Secret, SessionEvent, SessionRequest, Transfer } from '../shared/api'
+import type { Diagnostic, DiagnosticSection, Directory, FileEdit, Forward, Host, HostStats, Secret, SessionEvent, SessionRequest, Transfer } from '../shared/api'
 import { checksum, Store } from './store'
 import { readPrivateKey } from './keys'
 import { localProgram } from './local-shells'
 import { proxySocket } from './proxy'
-import { diagnosticReport, measureHost, traceRoute } from './diagnostics'
+import { diagnosticReport, measureHost, readProcesses, traceRoute, type HostSamplingState } from './diagnostics'
 
 const maxText = 1024 * 1024
 type ActiveForward = { info: Forward; server: Server; sockets: Set<Socket> }
 type Session = {
   id: string; phase: 'opening' | 'ready' | 'closed'; stream?: ClientChannel; terminal?: IPty
-  host?: Host; abort: AbortController
+  host?: Host; abort: AbortController; trace?: Promise<DiagnosticSection[]>
+  sampling: HostSamplingState; monitoring?: Promise<HostStats>
   clients: Client[]; forwarders: Map<string, ActiveForward>; sftp?: Promise<SFTPWrapper>
 }
 type TrustRequest = { host: Host; fingerprint: string }
@@ -36,7 +39,7 @@ export class Sessions {
   async create(request: SessionRequest) {
     if (this.running.has(request.id)) throw new Error('会话 ID 已被占用。')
     if (this.running.size >= 48) throw new Error('已达到会话数量上限。')
-    const session: Session = { id: request.id, phase: 'opening', clients: [], forwarders: new Map(), abort: new AbortController() }
+    const session: Session = { id: request.id, phase: 'opening', clients: [], forwarders: new Map(), abort: new AbortController(), sampling: {} }
     this.running.set(session.id, session)
     try {
       if (request.hostId) {
@@ -221,11 +224,15 @@ export class Sessions {
     const sftp = await this.sftp(id)
     const directory = await sftpCall<string>(done => sftp.realpath(requested || '.', done))
     const list = await listDirectory(sftp, directory)
-    const entries = list.filter(file => file.filename !== '.' && file.filename !== '..')
-      .map(file => ({
+    const entries = list.filter(file => file.filename !== '.' && file.filename !== '..' && !file.filename.includes('/'))
+      .map(file => {
+        const names = /^[bcdlps-][rwxstST-]{9}\+?\s+\d+\s+(\S+)\s+(\S+)/.exec(file.longname)
+        return {
         name: file.filename, kind: file.attrs.isDirectory() ? 'directory' as const : file.attrs.isSymbolicLink() ? 'link' as const : 'file' as const,
         size: file.attrs.size, modified: file.attrs.mtime * 1000,
-      }))
+        mode: file.attrs.mode, user: names?.[1] ?? (file.attrs.uid === undefined ? undefined : String(file.attrs.uid)),
+        group: names?.[2] ?? (file.attrs.gid === undefined ? undefined : String(file.attrs.gid)),
+      } })
       .sort((a, b) => Number(b.kind === 'directory') - Number(a.kind === 'directory') || a.name.localeCompare(b.name, undefined, { numeric: true }))
     return { path: directory, entries }
   }
@@ -234,6 +241,12 @@ export class Sessions {
     const sftp = await this.sftp(id)
     const contents = await this.readText(sftp, remote)
     return { path: remote, text: new TextDecoder('utf-8', { fatal: true }).decode(contents), version: checksum(contents) }
+  }
+
+  async verifyRegularFile(id: string, remote: string, limit: number) {
+    const sftp = await this.sftp(id)
+    const info = await sftpCall<import('ssh2').Stats>(done => sftp.lstat(remote, done))
+    if (!info.isFile() || !Number.isFinite(info.size) || info.size > limit) throw new Error('请选择符合预览大小限制的常规文件。')
   }
 
   async writeFile(id: string, file: FileEdit) {
@@ -269,6 +282,54 @@ export class Sessions {
   async mkdir(id: string, parent: string, name: string) {
     const sftp = await this.sftp(id)
     await sftpVoid(done => sftp.mkdir(path.posix.join(parent, name), done))
+  }
+
+  async createFile(id: string, parent: string, name: string) {
+    const sftp = await this.sftp(id)
+    await sftpVoid(done => sftp.writeFile(path.posix.join(parent, name), Buffer.alloc(0), { flag: 'wx', mode: 0o644 }, done))
+  }
+
+  async chmod(id: string, remote: string, mode: number) {
+    const sftp = await this.sftp(id)
+    const entry = await sftpCall<import('ssh2').Stats>(done => sftp.lstat(remote, done))
+    if (entry.isSymbolicLink()) throw new Error('请选择符号链接指向的真实文件或目录。')
+    await sftpVoid(done => sftp.chmod(remote, mode, done))
+  }
+
+  async removeTree(id: string, remote: string) {
+    const target = path.posix.normalize(remote).replace(/\/+$/, '')
+    if (!target.startsWith('/') || target === '/') throw new Error('请选择可删除的远程文件夹。')
+    const { channel, exited } = await remoteCommand(this.ssh(id).client, `exec rm -rf -- ${shArg(target)}`)
+    channel.resume()
+    if (await exited !== 0) throw new Error('远程删除未完成。请刷新目录检查剩余文件。')
+  }
+
+  async archive(id: string, remote: string, local: string) {
+    const target = path.posix.normalize(remote).replace(/\/+$/, '')
+    if (!target.startsWith('/') || target === '/') throw new Error('请选择远程文件或目录。')
+    const { session, client } = this.ssh(id)
+    const transfer: Transfer = { id: randomUUID(), name: path.basename(local), status: 'running', bytes: 0, total: 0 }
+    const temp = local + '.shell-workbench-' + transfer.id
+    this.progress({ ...transfer })
+    let channel: ClientChannel | undefined
+    try {
+      const command = `exec tar -czf - -C ${shArg(path.posix.dirname(target))} -- ${shArg(path.posix.basename(target))}`
+      const opened = await remoteCommand(client, command)
+      channel = opened.channel
+      const [, code] = await Promise.all([pipeline(channel, createWriteStream(temp, { flags: 'wx' }), { signal: session.abort.signal }), opened.exited])
+      if (code !== 0) throw new Error('远端打包失败。请检查 tar 和文件读取权限。')
+      transfer.bytes = transfer.total = (await stat(temp)).size
+      await rename(temp, local)
+      transfer.status = 'done'
+    } catch (error) {
+      transfer.status = 'error'
+      transfer.error = error instanceof Error ? error.message : String(error)
+      throw error
+    } finally {
+      channel?.close()
+      await rm(temp, { force: true }).catch(() => {})
+      this.progress({ ...transfer })
+    }
   }
 
   async rename(id: string, parent: string, oldName: string, newName: string) {
@@ -317,12 +378,23 @@ export class Sessions {
 
   async stats(id: string): Promise<HostStats> {
     const { session, client } = this.ssh(id)
-    return measureHost(client, session.abort.signal)
+    session.monitoring ??= measureHost(client, session.abort.signal, session.sampling).finally(() => { session.monitoring = undefined })
+    return session.monitoring
   }
+
+  processes(id: string) {
+    const { session, client } = this.ssh(id)
+    return readProcesses(client, session.abort.signal)
+  }
+
+  sshAddress(id: string) { return this.ssh(id).session.host!.host }
 
   diagnostic(id: string, kind: Diagnostic) {
     const { session, client } = this.ssh(id)
-    if (kind === 'trace') return traceRoute(session.host!.host, session.abort.signal)
+    if (kind === 'trace') {
+      session.trace ??= traceRoute(session.host!.host, session.abort.signal).finally(() => { session.trace = undefined })
+      return session.trace
+    }
     return diagnosticReport(client, kind, session.abort.signal)
   }
 
@@ -383,4 +455,22 @@ function sftpVoid(run: (done: (error?: Error | null) => void) => void): Promise<
 
 function listDirectory(sftp: SFTPWrapper, directory: string) {
   return sftpCall<FileEntryWithStats[]>(done => sftp.readdir(directory, done))
+}
+
+const shArg = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
+
+function remoteCommand(client: Client, command: string) {
+  return new Promise<{ channel: ClientChannel; exited: Promise<number | undefined> }>((resolve, reject) => {
+    client.exec(command, (error, channel) => {
+      if (error) { reject(error); return }
+      let code: number | undefined
+      channel.stderr.resume()
+      const exited = new Promise<number | undefined>(done => {
+        channel.once('exit', (status: number) => { code = status })
+        channel.once('error', () => done(undefined))
+        channel.once('close', () => done(code))
+      })
+      resolve({ channel, exited })
+    })
+  })
 }

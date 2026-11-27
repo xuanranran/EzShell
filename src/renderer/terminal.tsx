@@ -5,14 +5,16 @@ import { SearchAddon } from '@xterm/addon-search'
 import { Search, X } from 'lucide-react'
 import '@xterm/xterm/css/xterm.css'
 import type { LocalShell, Secret } from '../shared/api'
+import type { MouseAction } from './terminal-input'
 
-export type Tab = { id: string; title: string; hostId?: string; detail: string; localShell?: LocalShell; secret?: Secret; status: 'opening' | 'ready' | 'closed' | 'error' }
-export type TermControl = { write(data: Uint8Array | string): void; focus(): void }
+export type Tab = { id: string; title: string; hostId?: string; address?: string; viaRelay?: boolean; detail: string; localShell?: LocalShell; secret?: Secret; status: 'opening' | 'ready' | 'closed' | 'error' }
+export type TermControl = { write(data: Uint8Array | string): void; focus(): void; copy(): Promise<void>; paste(): Promise<void> }
 
 export const TerminalPane = forwardRef<TermControl, {
   tab: Tab; active: boolean; theme: ITheme; size: number; search: boolean; onSearchClose(): void;
   onCwd(path: string): void; onError(message: string): void;
-}>(function TerminalPane({ tab, active, theme, size, search, onSearchClose, onCwd, onError }, ref) {
+  middle: MouseAction; right: MouseAction; onFind(): void; onReconnect(): void;
+}>(function TerminalPane({ tab, active, theme, size, search, onSearchClose, onCwd, onError, middle, right, onFind, onReconnect }, ref) {
   const mount = useRef<HTMLDivElement>(null)
   const term = useRef<Terminal | null>(null)
   const fit = useRef<FitAddon | null>(null)
@@ -20,14 +22,20 @@ export const TerminalPane = forwardRef<TermControl, {
   const [query, setQuery] = useState('')
   const [found, setFound] = useState(true)
   const initial = useRef({ tab, theme, size, onCwd, onError })
-  useImperativeHandle(ref, () => ({ write: data => term.current?.write(data), focus: () => term.current?.focus() }), [])
+  const copy = async (text = term.current?.getSelection() ?? '') => { if (text) await window.workbench.writeTerminalClipboard(text.slice(0, 1024 * 1024)) }
+  const paste = async () => {
+    if (tab.status !== 'ready') return
+    const text = await window.workbench.readTerminalClipboard()
+    if (text) term.current?.paste(text)
+  }
+  useImperativeHandle(ref, () => ({ write: data => term.current?.write(data), focus: () => term.current?.focus(), copy: () => copy(), paste }), [tab.status])
   useEffect(() => {
     if (!mount.current) return
     const { tab, theme, size, onCwd, onError } = initial.current
     const termInstance = new Terminal({
       cursorBlink: true, allowProposedApi: true, scrollback: 10000, fontSize: size, lineHeight: 1.15,
       fontFamily: '"Cascadia Mono", Consolas, "Workbench Symbols", "Segoe UI Emoji", "Microsoft YaHei UI", monospace',
-      theme, convertEol: false, minimumContrastRatio: 4,
+      theme, convertEol: false, minimumContrastRatio: 4, rightClickSelectsWord: false,
     })
     const sizer = new FitAddon()
     const searcher = new SearchAddon()
@@ -83,6 +91,18 @@ export const TerminalPane = forwardRef<TermControl, {
     setFound(!next || (backwards ? finder.current?.findPrevious(next) : finder.current?.findNext(next)) === true)
   }
 
+  async function runMouse(action: MouseAction) {
+    const selected = term.current?.getSelection() ?? ''
+    try {
+      const picked = action === 'menu' ? await window.workbench.terminalMenu(!!selected, tab.status === 'ready') : action
+      if (picked === 'copy') await copy(selected)
+      else if (picked === 'paste') await paste()
+      else if (picked === 'pasteSelection' && selected && tab.status === 'ready') term.current?.paste(selected)
+      else if (picked === 'find') onFind()
+      else if (picked === 'reconnect') onReconnect()
+    } catch (error) { onError(cleanError(error)) }
+  }
+
   return (
     <section className="terminal-pane" hidden={!active} aria-label={tab.title} style={{ background: theme.background }}>
       {active && search && <div className="terminal-search">
@@ -95,8 +115,12 @@ export const TerminalPane = forwardRef<TermControl, {
         {!found && <span>没有匹配</span>}
         <button className="icon-button" title="关闭查找" onClick={onSearchClose}><X size={15} /></button>
       </div>}
-      <div className="terminal-mount" ref={mount} />
-      {!['opening', 'ready'].includes(tab.status) && <div className="terminal-ended">会话已结束。关闭此标签页或重新连接。</div>}
+      <div className="terminal-mount" ref={mount} onMouseDownCapture={event => {
+        if (event.button === 1) { event.preventDefault(); event.stopPropagation(); void runMouse(middle) }
+      }} onAuxClick={event => { if (event.button === 1) event.preventDefault() }} onContextMenuCapture={event => {
+        event.preventDefault(); event.stopPropagation(); void runMouse(right)
+      }} />
+      {!['opening', 'ready'].includes(tab.status) && <div className="terminal-ended">会话已结束。<button onClick={onReconnect}>重新连接</button></div>}
     </section>
   )
 })
