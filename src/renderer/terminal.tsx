@@ -7,7 +7,7 @@ import '@xterm/xterm/css/xterm.css'
 import type { LocalShell, Secret } from '../shared/api'
 import type { MouseAction } from './terminal-input'
 
-export type Tab = { id: string; title: string; hostId?: string; address?: string; viaRelay?: boolean; detail: string; localShell?: LocalShell; secret?: Secret; status: 'opening' | 'ready' | 'closed' | 'error' }
+export type Tab = { id: string; title: string; hostId?: string; termiusHostId?: string; address?: string; viaRelay?: boolean; detail: string; localShell?: LocalShell; secret?: Secret; status: 'opening' | 'ready' | 'closed' | 'error' }
 export type TermControl = { write(data: Uint8Array | string): void; focus(): void; copy(): Promise<void>; paste(): Promise<void> }
 
 export const TerminalPane = forwardRef<TermControl, {
@@ -63,7 +63,7 @@ export const TerminalPane = forwardRef<TermControl, {
       return true
     })
     const request = window.workbench.createSession({
-      id: tab.id, hostId: tab.hostId, localShell: tab.localShell, secret: tab.secret, cols: termInstance.cols, rows: termInstance.rows,
+      id: tab.id, hostId: tab.hostId, termiusHostId: tab.termiusHostId, localShell: tab.localShell, secret: tab.secret, cols: termInstance.cols, rows: termInstance.rows,
     })
     let disposed = false
     request.catch(error => { if (!disposed) onError(cleanError(error)) })

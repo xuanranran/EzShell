@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { DesktopApi, SessionEvent, Transfer } from '../shared/api'
+import type { DesktopApi, SessionEvent, TermiusView, Transfer } from '../shared/api'
 
 const invoke = (method: string, ...args: unknown[]) => ipcRenderer.invoke('workbench:' + method, ...args)
 const api: DesktopApi = {
@@ -23,6 +23,20 @@ const api: DesktopApi = {
   exportWorkspace: () => invoke('exportWorkspace'),
   openVendor: () => invoke('openVendor'),
   finalShellPull: credentials => invoke('finalShellPull', credentials),
+  termiusView: () => invoke('termiusView'),
+  termiusLogin: credentials => invoke('termiusLogin', credentials),
+  termiusLogout: () => invoke('termiusLogout'),
+  termiusRefresh: () => invoke('termiusRefresh'),
+  termiusSave: input => invoke('termiusSave', input),
+  termiusRemove: (...args) => invoke('termiusRemove', ...args),
+  termiusCopyIn: (...args) => invoke('termiusCopyIn', ...args),
+  termiusCopyOut: (...args) => invoke('termiusCopyOut', ...args),
+  termiusLocalFingerprints: () => invoke('termiusLocalFingerprints'),
+  onTermius: listener => {
+    const callback = (_: unknown, view: TermiusView) => listener(view)
+    ipcRenderer.on('workbench:termius', callback)
+    return () => { ipcRenderer.removeListener('workbench:termius', callback) }
+  },
   createSession: request => invoke('createSession', request),
   sessionData: (id, data) => ipcRenderer.send('workbench:data', id, data),
   resizeSession: (id, cols, rows) => ipcRenderer.send('workbench:resize', id, cols, rows),

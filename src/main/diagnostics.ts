@@ -158,6 +158,20 @@ export type HostSamplingState = {
   mountRequest?: Promise<void>
 }
 
+function uptimeLabel(clock?: string, fallback?: string) {
+  const seconds = clock ? Number(clock) : NaN
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    const minutes = Math.floor(seconds / 60)
+    if (minutes >= 1440) return `${Math.floor(minutes / 1440)} 天`
+    if (minutes >= 60) return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分钟`
+    return `${minutes} 分钟`
+  }
+  const time = fallback?.match(/\bup\s+(.+?)(?=,\s*(?:\d+ users?\b|load average:)|$)/i)?.[1]
+  if (!time) return undefined
+  const days = time.match(/^(\d+) days?\b/)
+  return days ? `${days[1]} 天` : time
+}
+
 export async function measureHost(client: Client, signal: AbortSignal, sampling: HostSamplingState): Promise<HostStats> {
   let responseMs: number | undefined
   const snapshot = readRemote(client, [
@@ -199,7 +213,7 @@ export async function measureHost(client: Client, signal: AbortSignal, sampling:
   const field = (name: string) => new RegExp(`^(?:${name})\\s*:\\s*(.+)$`, 'im').exec(hardware)?.[1].trim()
   const frequency = field('cpu MHz')
   const memoryUse = (totalKiB: number, usedKiB: number, availableKiB: number) => ({ totalKiB, usedKiB, availableKiB, percent: percent(totalKiB, usedKiB) ?? 0 })
-  return { uptime: output.get('uptime'), load: output.get('load')?.split(/\s+/).slice(0, 3).join(' '),
+  return { uptime: uptimeLabel(output.get('clock'), output.get('uptime')), load: output.get('load')?.split(/\s+/).slice(0, 3).join(', '),
     disk: root ? `${root.percent}%` : undefined, memory: total ? `${mib(used)} / ${mib(total)} MiB` : undefined,
     memoryPercent: percent(total, used), swap: mem.has('SwapTotal') ? `${mib(swapUsed)} / ${mib(swap)} MiB` : undefined,
     swapPercent: mem.has('SwapTotal') ? percent(swap, swapUsed) ?? 0 : undefined, cpu: cpu && percent(cpu.elapsed, cpu.elapsed - cpu.idle),

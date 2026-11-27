@@ -4,8 +4,8 @@ import path from 'node:path'
 import { z } from 'zod'
 import { type Host, type HostInput, type ImportSource, type KeyProfile, type ProxyInput, type ProxyProfile, type QuickInput, type Resources, type Workspace, hostSchema, quickSchema } from '../shared/api'
 
-type State = Workspace & Resources & { fingerprints: Record<string, string>; secrets: Record<string, string>; proxySecrets: Record<string, string> }
-const fresh = (): State => ({ hosts: [], commands: [], history: [], keys: [], proxies: [], fingerprints: {}, secrets: {}, proxySecrets: {} })
+type State = Workspace & Resources & { fingerprints: Record<string, string>; hostPublicKeys: Record<string, string>; secrets: Record<string, string>; proxySecrets: Record<string, string> }
+const fresh = (): State => ({ hosts: [], commands: [], history: [], keys: [], proxies: [], fingerprints: {}, hostPublicKeys: {}, secrets: {}, proxySecrets: {} })
 const backupSchema = z.object({
   format: z.literal('shell-workbench'),
   version: z.literal(1),
@@ -96,6 +96,8 @@ export class Store {
 
   secret(id: string) { return this.state.secrets[id] }
   fingerprint(endpoint: string) { return this.state.fingerprints[endpoint] }
+  hostPublicKey(endpoint: string) { return this.state.hostPublicKeys[endpoint] }
+  hostKeyEndpoints() { return Object.keys(this.state.hostPublicKeys) }
 
   private update<T>(change: (next: State) => T): Promise<T> {
     const result = this.pending.then(async () => {
@@ -136,12 +138,19 @@ export class Store {
     })
   }
 
-  saveFingerprint(endpoint: string, fingerprint: string) {
+  saveFingerprint(endpoint: string, fingerprint: string, publicKey?: string) {
+    return this.saveFingerprints([{ endpoint, fingerprint, publicKey }])
+  }
+
+  saveFingerprints(entries: { endpoint: string; fingerprint: string; publicKey?: string }[]) {
     return this.update(next => {
-      if (next.fingerprints[endpoint] && next.fingerprints[endpoint] !== fingerprint) {
-        throw new Error('已保存的主机指纹发生变化。')
+      for (const { endpoint, fingerprint, publicKey } of entries) {
+        if (next.fingerprints[endpoint] && next.fingerprints[endpoint] !== fingerprint) {
+          throw new Error('已保存的主机指纹发生变化。')
+        }
+        next.fingerprints[endpoint] = fingerprint
+        if (publicKey) next.hostPublicKeys[endpoint] = publicKey
       }
-      next.fingerprints[endpoint] = fingerprint
     })
   }
 

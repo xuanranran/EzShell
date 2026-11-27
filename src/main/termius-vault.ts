@@ -1,0 +1,349 @@
+import { createHash, randomInt } from 'node:crypto'
+import { utils } from 'ssh2'
+import type { TermiusHostInput, TermiusItemKind, TermiusView } from '../shared/api'
+import { openTermius, type TermiusConnection, type TermiusLogin, type WireObject } from './termius-api'
+
+const encryptedFields = {
+  host_set: ['address', 'label', 'cloud_instance_id', 'cloud_instance_type'],
+  group_set: ['label'],
+  sshconfig_set: ['env_variables'],
+  identity_set: ['label', 'username', 'password'],
+  sshconfigidentity_set: [],
+  sshkeycrypt_set: ['label', 'private_key', 'public_key', 'passphrase'],
+  knownhost_set: ['hostnames', 'key'],
+} as const
+type Collection = keyof typeof encryptedFields
+type CloudId = string | number
+type Entry = WireObject & { id: CloudId }
+type Snapshot = { [Key in Collection]: Map<string, Entry> }
+export type CloudKey = { name: string; privateKey: string; publicKey?: string; passphrase?: string }
+export type CloudFingerprint = { hosts: string; key: string; fingerprint?: string }
+const collectionFor: Record<TermiusItemKind, Collection> = {
+  host: 'host_set', key: 'sshkeycrypt_set', fingerprint: 'knownhost_set',
+}
+const collections = Object.keys(encryptedFields) as Collection[]
+const blankSnapshot = () => Object.fromEntries(collections.map(name => [name, new Map()])) as Snapshot
+const blankView = () => ({ hosts: [], keys: [], fingerprints: [] })
+const string = (input: unknown): string | undefined => typeof input === 'string' ? input : undefined
+
+function object(input: unknown): WireObject | undefined {
+  return input !== null && typeof input === 'object' && !Array.isArray(input) ? input as WireObject : undefined
+}
+
+function remoteId(value: unknown): CloudId | undefined {
+  const id = object(value)?.id ?? value
+  return typeof id === 'string' && id.length <= 80 || typeof id === 'number' && Number.isSafeInteger(id) ? id as CloudId : undefined
+}
+
+function entryFrom(snapshot: Snapshot, set: Collection, value: unknown) {
+  const id = remoteId(value)
+  return id === undefined ? undefined : snapshot[set].get(String(id))
+}
+
+function personal(row: WireObject) {
+  return row.is_shared !== true && row.encrypted_with == null
+}
+
+export function hostFingerprint(publicKey?: string) {
+  if (!publicKey) return undefined
+  const result = utils.parseKey(publicKey)
+  if (result instanceof Error || Array.isArray(result)) return undefined
+  return 'SHA256:' + createHash('sha256').update(result.getPublicSSH()).digest('base64').replace(/=+$/, '')
+}
+
+function revision(entry: Entry) {
+  return createHash('sha256').update(JSON.stringify(entry)).digest('hex')
+}
+
+function groupName(snapshot: Snapshot, value: unknown) {
+  const names: string[] = []
+  const visited = new Set<CloudId>()
+  let group = entryFrom(snapshot, 'group_set', value)
+  while (group && !visited.has(group.id) && names.length < 24) {
+    visited.add(group.id)
+    if (typeof group.label === 'string' && group.label) names.unshift(group.label)
+    group = entryFrom(snapshot, 'group_set', group.parent_group)
+  }
+  return names.join(' / ')
+}
+
+function sshHost(snapshot: Snapshot, row: Entry) {
+  const config = entryFrom(snapshot, 'sshconfig_set', row.ssh_config)
+  if (!config || typeof row.address !== 'string' || !row.address) return undefined
+  const identityLink = [...snapshot.sshconfigidentity_set.values()].find(item => String(remoteId(item.ssh_config)) === String(config.id))
+  const identity = entryFrom(snapshot, 'identity_set', identityLink?.identity ?? config.identity)
+  const port = Number(config.port || 22)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return undefined
+  return {
+    id: String(row.id), host: row.address, name: string(row.label) || row.address, port,
+    username: string(identity?.username) || '', group: groupName(snapshot, row.group),
+    revision: revision(row), password: string(identity?.password), key: remoteId(identity?.ssh_key),
+  }
+}
+
+export class TermiusVault {
+  private data = blankSnapshot()
+  private connection?: TermiusConnection
+  private cursor?: string
+  private refreshed?: number
+  private error?: string
+  private timer?: NodeJS.Timeout
+  private pending: Promise<unknown> = Promise.resolve()
+  private stopped = false
+
+  constructor(private readonly deviceId: () => Promise<string>, private readonly notify: (view: TermiusView) => void,
+    private readonly connect = openTermius) {}
+
+  view(): TermiusView {
+    if (!this.connection) return blankView()
+    return {
+      email: this.connection.email, refreshed: this.refreshed, error: this.error,
+      hosts: [...this.data.host_set.values()].flatMap(row => {
+        const host = sshHost(this.data, row)
+        if (!host) return []
+        const { password: _password, key: _key, ...display } = host
+        return [display]
+      }).sort((a, b) => a.name.localeCompare(b.name)),
+      keys: [...this.data.sshkeycrypt_set.values()].map(row => ({
+        id: String(row.id), name: string(row.label) || 'SSH 密钥', fingerprint: hostFingerprint(string(row.public_key)),
+      })),
+      fingerprints: [...this.data.knownhost_set.values()].map(row => ({
+        id: String(row.id), hosts: string(row.hostnames) || '', fingerprint: hostFingerprint(string(row.key)),
+      })),
+    }
+  }
+
+  get accountId() { return this.connection?.accountId }
+
+  login(credentials: TermiusLogin) {
+    return this.run(async () => {
+      if (this.connection) throw new Error('请先退出当前 Termius 账号。')
+      const connection = await this.connect(credentials, await this.deviceId())
+      if (this.stopped) {
+        connection.close()
+        throw new Error('工作台已关闭。')
+      }
+      this.connection = connection
+      try {
+        await this.sync(true)
+      } catch (error) {
+        this.disconnect()
+        throw error
+      }
+      this.schedule()
+      return this.view()
+    })
+  }
+
+  logout() { return this.run(() => this.disconnect()) }
+
+  dispose() {
+    this.stopped = true
+    this.disconnect()
+  }
+
+  refresh() { return this.run(() => this.sync(true)) }
+
+  localHost(id: string) {
+    const row = this.data.host_set.get(id)
+    const host = row && sshHost(this.data, row)
+    if (!host) throw new Error('Termius 连接不存在或不使用 SSH。')
+    return { ...host, key: host.key == null ? undefined : this.localKey(String(host.key)) }
+  }
+
+  localKey(id: string): CloudKey {
+    const row = this.data.sshkeycrypt_set.get(id)
+    const privateKey = string(row?.private_key)
+    if (!row || !privateKey) throw new Error('这条 Termius 密钥没有可复制的私钥。')
+    return { name: string(row.label) || 'SSH 密钥', privateKey, publicKey: string(row.public_key), passphrase: string(row.passphrase) }
+  }
+
+  localFingerprint(id: string): CloudFingerprint {
+    const row = this.data.knownhost_set.get(id)
+    const hosts = string(row?.hostnames), key = string(row?.key)
+    if (!hosts || !key) throw new Error('此 Termius 主机指纹无法读取。')
+    return { hosts, key, fingerprint: hostFingerprint(key) }
+  }
+
+  fingerprintsFor(host: string, port: number) {
+    const address = host.toLowerCase()
+    const names = port === 22 ? [address, `[${address}]:22`] : [`[${address}]:${port}`]
+    return this.view().fingerprints.filter(item => item.hosts.toLowerCase().split(',').some(name => names.includes(name.trim())))
+      .flatMap(item => item.fingerprint ? [item.fingerprint] : [])
+  }
+
+  saveHost(input: TermiusHostInput, material?: CloudKey, accountId = this.accountId) {
+    return this.run(async () => {
+      this.requireAccount(accountId)
+      await this.sync(false)
+      const draft: WireObject = {}
+      const make = this.writeWith(draft)
+      const key = material ? make('sshkeycrypt_set', {
+        label: material.name, private_key: material.privateKey, public_key: material.publicKey, passphrase: material.passphrase,
+      }) : input.key ? this.data.sshkeycrypt_set.get(input.key)?.id : undefined
+      if (input.key && key === undefined) throw new Error('Termius Vault 中的密钥已不存在。')
+      const identity = make('identity_set', { label: input.name, username: input.username, password: input.password,
+        is_visible: false }, { ssh_key: key ?? null })
+      const config = make('sshconfig_set', { port: input.port, charset: 'UTF-8' })
+      make('sshconfigidentity_set', {}, { ssh_config: config, identity })
+      let group: string | number | null = null
+      if (input.group.trim()) {
+        const current = [...this.data.group_set.values()].find(row => groupName(this.data, row.id) === input.group)
+        group = current?.id ?? make('group_set', { label: input.group }, { parent_group: null, ssh_config: null, telnet_config: null })
+      }
+      const ref = make('host_set', { label: input.name, address: input.host }, { group, ssh_config: config, telnet_config: null })
+      return this.pushCreated(draft, 'host_set', ref)
+    })
+  }
+
+  saveKey(key: CloudKey, accountId = this.accountId) {
+    return this.run(async () => {
+      this.requireAccount(accountId)
+      await this.sync(false)
+      const fingerprint = hostFingerprint(key.publicKey)
+      if (fingerprint && this.view().keys.some(item => item.fingerprint === fingerprint)) return this.view()
+      const draft: WireObject = {}
+      const ref = this.writeWith(draft)('sshkeycrypt_set', { label: key.name, private_key: key.privateKey,
+        public_key: key.publicKey, passphrase: key.passphrase })
+      return this.pushCreated(draft, 'sshkeycrypt_set', ref)
+    })
+  }
+
+  saveFingerprint(hosts: string, key: string, accountId = this.accountId) {
+    return this.run(async () => {
+      this.requireAccount(accountId)
+      await this.sync(false)
+      if (!hostFingerprint(key)) throw new Error('此记录缺少可用于同步的 SSH 主机公钥。')
+      if ([...this.data.knownhost_set.values()].some(row => row.hostnames === hosts && row.key === key)) return this.view()
+      const draft: WireObject = {}
+      const ref = this.writeWith(draft)('knownhost_set', { hostnames: hosts, key })
+      return this.pushCreated(draft, 'knownhost_set', ref)
+    })
+  }
+
+  remove(kind: TermiusItemKind, id: string, expectedRevision?: string) {
+    return this.run(async () => {
+      const set = collectionFor[kind]
+      const before = this.data[set].get(id)
+      if (!before) throw new Error('此 Termius 条目已经不存在。')
+      const check = expectedRevision ?? revision(before)
+      await this.sync(true)
+      const current = this.data[set].get(id)
+      if (!current) return this.view()
+      if (check !== revision(current)) throw new Error('该云端条目已被别处修改。请刷新后再次确认。')
+      await this.requireConnection().push({ last_synced: this.cursor, delete_sets: { [set]: [current.id] } })
+      await this.sync(true)
+      if (this.data[set].has(id)) throw new Error('Termius 尚未确认删除，请刷新核对。')
+      return this.view()
+    })
+  }
+
+  private writeWith(draft: WireObject) {
+    const connection = this.requireConnection()
+    const ids = new Set<number>()
+    return (set: Collection, fields: WireObject, relations: WireObject = {}) => {
+      let localId: number
+      do { localId = randomInt(1, 2147483647) } while (ids.has(localId))
+      ids.add(localId)
+      const common = { local_id: localId, is_shared: false, encrypted_with: null }
+      let row: WireObject
+      if (connection.schema === 'v5') row = { ...common, content: connection.encrypt(JSON.stringify({ version: 1, ...fields }), false), ...relations }
+      else {
+        const legacy = Object.fromEntries(Object.entries(fields).map(([key, value]) => [
+          key, typeof value === 'string' && (encryptedFields[set] as readonly string[]).includes(key)
+            ? connection.encrypt(value, true) : value,
+        ]))
+        row = { ...common, ...legacy, ...relations }
+      }
+      const rows = draft[set]
+      draft[set] = Array.isArray(rows) ? [...rows, row] : [row]
+      return set + '/' + localId
+    }
+  }
+
+  private async pushCreated(draft: WireObject, set: Collection, ref: string) {
+    const connection = this.requireConnection()
+    const ack = await connection.push({ last_synced: this.cursor, delete_sets: {}, ...draft })
+    const localId = ref.split('/')[1]
+    const rows = ack[set]
+    const created = Array.isArray(rows) ? rows.find(item => String(object(item)?.local_id) === localId) : undefined
+    await this.sync(true)
+    if (created == null || !entryFrom(this.data, set, created)) {
+      throw new Error('已请求写入，但服务端未返回可核对的记录编号。请先刷新确认，避免重复创建。')
+    }
+    return this.view()
+  }
+
+  private async sync(full: boolean) {
+    const connection = this.requireConnection()
+    const cursor = full ? undefined : this.cursor
+    const reply = await connection.pull(cursor)
+    if (connection !== this.connection) throw new Error('Termius 会话已关闭。')
+    const data = cursor ? Object.fromEntries(collections.map(set => [set, new Map(this.data[set])])) as Snapshot : blankSnapshot()
+    const deleted = object(reply.delete_sets) ?? object(reply.deleted_sets)
+    for (const set of collections) {
+      const rows = reply[set]
+      if (Array.isArray(rows)) for (const input of rows) {
+        const row = object(input)
+        const id = remoteId(row?.id)
+        if (!row || id === undefined || !personal(row)) continue
+        let fields: WireObject
+        if (typeof row.content === 'string') {
+          const decoded = object(JSON.parse(connection.decrypt(row.content, false)))
+          if (!decoded) throw new Error('Termius Vault 返回了未知的记录格式。')
+          fields = decoded
+        } else fields = Object.fromEntries(encryptedFields[set].flatMap(key => typeof row[key] === 'string'
+          ? [[key, row[key] ? connection.decrypt(row[key], true) : row[key]]] : []))
+        data[set].set(String(id), { ...row, ...fields, id })
+      }
+      const removed = deleted?.[set]
+      if (Array.isArray(removed)) for (const id of removed) data[set].delete(String(remoteId(id)))
+    }
+    this.data = data
+    this.cursor = string(reply.now)?.slice(0, 19)
+    this.error = undefined
+    this.refreshed = Date.now()
+    const view = this.view()
+    this.notify(view)
+    return view
+  }
+
+  private requireConnection() {
+    if (!this.connection || this.stopped) throw new Error('请先登录 Termius。')
+    return this.connection
+  }
+
+  private requireAccount(expected?: string) {
+    if (this.requireConnection().accountId !== expected) throw new Error('Termius 账号已切换，请重新选择要复制的条目。')
+  }
+
+  private disconnect() {
+    clearTimeout(this.timer)
+    this.connection?.close()
+    this.connection = undefined
+    this.cursor = undefined
+    this.refreshed = undefined
+    this.error = undefined
+    this.data = blankSnapshot()
+    this.notify(this.view())
+  }
+
+  private run<T>(action: () => T | Promise<T>) {
+    const result = this.pending.then(action)
+    this.pending = result.catch(() => {})
+    return result
+  }
+
+  private schedule() {
+    clearTimeout(this.timer)
+    if (!this.connection || this.stopped) return
+    this.timer = setTimeout(() => {
+      void this.run(async () => {
+        if (!this.connection || this.stopped) return
+        try { await this.sync(false) }
+        catch { this.error = '自动同步暂不可用，保留最近读取的数据。'; this.notify(this.view()) }
+      }).finally(() => this.schedule())
+    }, this.error ? 15000 : 5000)
+    this.timer.unref()
+  }
+}

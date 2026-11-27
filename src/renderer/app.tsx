@@ -1,11 +1,12 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { Activity, Cable, Check, ChevronDown, ChevronRight, CircleHelp, Cloud, Code2, Download, Folder, FolderOpen, HardDrive, Keyboard, KeyRound, Minimize2, Monitor, Pencil, Plus, Search, Server, Settings2, TerminalSquare, Trash2, X } from 'lucide-react'
-import { localShellSchema, shellLabels, type DesktopApi, type Host, type HostInput, type ImportedTheme, type ImportSource, type LocalShell, type QuickCommand, type Resources, type Secret, type Workspace } from '../shared/api'
+import { Cable, Check, ChevronDown, ChevronRight, CircleHelp, Cloud, Code2, Download, Folder, FolderOpen, HardDrive, Keyboard, KeyRound, Minimize2, Monitor, Pencil, Plus, Search, Server, Settings2, TerminalSquare, Trash2, X } from 'lucide-react'
+import { localShellSchema, shellLabels, type DesktopApi, type Host, type HostInput, type ImportedTheme, type ImportSource, type LocalShell, type QuickCommand, type Resources, type Secret, type TermiusHost, type Workspace } from '../shared/api'
 import { TerminalPane, cleanError, type Tab, type TermControl } from './terminal'
 import { importedColors, themes } from './themes'
 import { Inspector, type FileOpen } from './inspector'
 import { DiagnosticView, HostMonitor, SystemView, diagnosticTitles, useHostStats, type DiagnosticPane } from './host-monitor'
 import { ResourcesDialog } from './resources'
+import { TermiusDialog } from './termius'
 import { loadBindings, mouseActions, readMouseAction, readShortcut, ShortcutDialog, tabShortcutNumber, type MouseAction } from './terminal-input'
 
 declare global { interface Window { workbench: DesktopApi } }
@@ -15,6 +16,7 @@ type DialogState =
   | { kind: 'auth'; host: Host; replace?: Tab }
   | { kind: 'command'; command?: QuickCommand }
   | { kind: 'cloud' }
+  | { kind: 'termius' }
   | { kind: 'import' }
   | { kind: 'connections' }
   | { kind: 'shortcuts' }
@@ -98,15 +100,23 @@ export function App() {
     setDiagnostic(undefined)
   }
 
-  function create(host?: Host, secret?: Secret, replace?: Tab) {
-    const shell = replace?.localShell ?? localShell
-    const next: Tab = { id: crypto.randomUUID(), title: host?.name ?? (shell === 'default' ? '本地终端' : shellLabels[shell]), hostId: host?.id,
-      detail: host ? `${host.username}@${host.host}` : shellLabels[shell], address: host?.host, viaRelay: !!(host?.jumpId || host?.proxyId),
-      localShell: host ? undefined : shell, secret, status: 'opening' }
+  function addTab(next: Tab, replace?: Tab) {
     setTabs(items => replace ? items.map(item => item.id === replace.id ? next : item) : [...items, next])
     if (replace) setCwd(current => { const next = { ...current }; delete next[replace.id]; return next })
     selectTab(next.id)
     setDialog(undefined)
+  }
+
+  function create(host?: Host, secret?: Secret, replace?: Tab) {
+    const shell = replace?.localShell ?? localShell
+    addTab({ id: crypto.randomUUID(), title: host?.name ?? (shell === 'default' ? '本地终端' : shellLabels[shell]), hostId: host?.id,
+      detail: host ? `${host.username}@${host.host}` : shellLabels[shell], address: host?.host, viaRelay: !!(host?.jumpId || host?.proxyId),
+      localShell: host ? undefined : shell, secret, status: 'opening' }, replace)
+  }
+
+  function connectTermius(host: TermiusHost) {
+    addTab({ id: crypto.randomUUID(), title: host.name, termiusHostId: host.id, address: host.host,
+      detail: `${host.username}@${host.host}`, status: 'opening' })
   }
 
   function connect(host: Host) {
@@ -116,6 +126,7 @@ export function App() {
 
   function reconnect(session: Tab) {
     if (session.status !== 'closed' && session.status !== 'error') return
+    if (session.termiusHostId) { addTab({ ...session, id: crypto.randomUUID(), status: 'opening' }, session); return }
     if (!session.hostId) { create(undefined, undefined, session); return }
     const host = workspace.hosts.find(item => item.id === session.hostId)
     if (!host) { message('该连接已从连接管理中移除。'); return }
@@ -199,15 +210,14 @@ export function App() {
       <div className="brand"><span className="brand-mark"><TerminalSquare size={19} /></span><strong>Shell Workbench</strong></div>
       <div className="title-actions">
         <button className="text-button" onClick={() => setDialog({ kind: 'cloud' })}><Cloud size={16} /> FinalShell 云同步</button>
+        <button className="text-button" onClick={() => setDialog({ kind: 'termius' })}><Cloud size={16} /> Termius</button>
         <button className="icon-button" title="工作台设置" onClick={() => setDialog({ kind: 'settings' })}><Settings2 size={17} /></button>
       </div>
     </header>
     <main className="workspace">
       <aside className="sidebar" aria-label="主机侧栏">
-        <div className="sidebar-heading"><h1 title={sshTab?.title}><Activity size={15} /> {sshTab?.title ?? '主机监控'}</h1></div>
         {sshTab ? <HostMonitor key={sshTab.id} id={sshTab.id} address={sshTab.address!} selected={diagnostic} onOpen={setDiagnostic} onProblem={message} monitor={monitor} /> :
           <div className="monitor-idle"><p className="monitor-note">连接 SSH 后显示主机指标。</p></div>}
-        <div className="sidebar-foot"><span className="small-dot" /> 本地工作区<span className="count">{workspace.hosts.length} 个连接</span></div>
       </aside>
       <section ref={primary} className="primary" aria-label="终端工作区">
         <div className="tab-row">
@@ -322,11 +332,14 @@ export function App() {
         {groups.size === 0 && <p className="muted sidebar-note">{workspace.hosts.length ? '没有匹配的连接。' : '还没有保存的连接。'}</p>}
       </div>
       <div className="dialog-actions">
+        <button className="muted-button" onClick={() => setDialog({ kind: 'termius' })}><Cloud size={15} /> Termius Vault</button>
         <button className="muted-button" title="导入连接" onClick={() => setDialog({ kind: 'import' })}><FolderOpen size={15} /> 导入连接</button>
         <button className="accent-button" onClick={() => setDialog({ kind: 'host' })}><Plus size={15} /> 新建 SSH 连接</button>
       </div>
     </Modal>}
     {dialog?.kind === 'import' && <ImportDialog onClose={() => setDialog(undefined)} onImport={importProfiles} />}
+    {dialog?.kind === 'termius' && <TermiusDialog hosts={workspace.hosts} resources={resources} onClose={() => setDialog(undefined)} onConnect={connectTermius}
+      onCopied={() => Promise.all([refresh(), api().resources().then(setResources)])} />}
     {dialog?.kind === 'delete' && <Modal title="删除连接" onClose={() => setDialog(undefined)}>
       <p>从本地工作区删除「{dialog.host.name}」？</p>
       <div className="dialog-actions"><button className="muted-button" onClick={() => setDialog(undefined)}>取消</button>

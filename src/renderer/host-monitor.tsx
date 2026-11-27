@@ -45,7 +45,7 @@ type MonitorState = ReturnType<typeof useHostStats>
 export function HostMonitor({ id, address, selected, onOpen, onProblem, monitor }: {
   id: string; address: string; selected?: DiagnosticPane; onOpen(value: DiagnosticPane): void; onProblem(error: unknown): void; monitor: MonitorState
 }) {
-  const { info, busy, failed, refresh } = monitor
+  const { info, failed } = monitor
   const [network, setNetwork] = useState<Record<string, Sample[]>>({})
   const [latency, setLatency] = useState<Sample[]>([])
   const [nic, setNic] = useState('')
@@ -61,13 +61,11 @@ export function HostMonitor({ id, address, selected, onOpen, onProblem, monitor 
 
   return <section className="host-monitor" aria-label="主机监控">
     <div className="monitor-endpoint">
-      <span className="small-dot" title="SSH 已连接" />
+      <span>IP</span>
       <span className="mono host-address" title={address}>{address}</span>
-      <button className="icon-button" title="复制 SSH 地址" onClick={() => api().copySshAddress(id).catch(onProblem)}><Copy size={13} /></button>
-      <button className="icon-button" title="刷新主机指标" disabled={busy} onClick={() => void refresh()}><RefreshCw size={13} /></button>
+      <button className="text-button monitor-copy" title="复制 SSH 地址" onClick={() => api().copySshAddress(id).catch(onProblem)}><Copy size={12} /> 复制</button>
     </div>
-    <nav className="diagnostic-launchers" aria-label="主机工具">{(Object.keys(diagnosticTitles) as DiagnosticPane[]).map(value =>
-      <button className={selected === value ? 'selected' : ''} key={value} aria-pressed={selected === value} onClick={() => onOpen(value)}>{diagnosticTitles[value]}</button>)}</nav>
+    <button className="monitor-system" aria-pressed={selected === 'system'} onClick={() => onOpen('system')}>系统信息</button>
     {failed ? <p className="monitor-note" role="status">主机指标暂不可用。</p> : !info && <p className="monitor-note" role="status">正在采集主机指标…</p>}
     {info && <>
       <div className="monitor-overview"><span>运行 <strong>{info.uptime || '—'}</strong></span><span>负载 <strong className="mono">{info.load || '—'}</strong></span></div>
@@ -76,29 +74,28 @@ export function HostMonitor({ id, address, selected, onOpen, onProblem, monitor 
         <Metric label="内存" value={info.memoryPercent} detail={usedAndTotal(info.ram)} />
         <Metric label="交换" value={info.swapPercent} detail={usedAndTotal(info.swapSpace)} />
       </dl>
-      <section className="monitor-block">
-        <button className="monitor-title monitor-link" onClick={() => onOpen('processes')}>进程排行 <span>查看全部 ›</span></button>
-        {info.processes.length ? <table className="monitor-table"><thead><tr><th>内存</th><th>CPU</th><th>进程</th></tr></thead><tbody>
-          {info.processes.map(process => <tr key={process.pid}><td>{formatKiB(process.memoryKiB)}</td><td>{formatCpu(process.cpu)}</td><td title={process.name}>{process.name}</td></tr>)}
+      <section className="monitor-block process-summary">
+        <button className="monitor-hit" aria-label="打开进程" aria-pressed={selected === 'processes'} onClick={() => onOpen('processes')} />
+        {info.processes.length ? <table className="monitor-table"><thead><tr><th>内存</th><th>CPU</th><th>命令</th></tr></thead><tbody>
+          {info.processes.slice(0, 4).map(process => <tr key={process.pid}><td>{formatKiB(process.memoryKiB)}</td><td>{formatCpu(process.cpu)}</td><td title={process.name}>{process.name}</td></tr>)}
         </tbody></table> : <p className="monitor-note">暂无进程数据</p>}
       </section>
-      <section className="monitor-block">
-        <div className="monitor-title">网卡流量
+      <section className="monitor-block monitor-graph">
+        <button className="monitor-hit" aria-label="打开网络" aria-pressed={selected === 'network'} onClick={() => onOpen('network')} />
+        <div className="monitor-graph-head">
+          {activeNic ? <div className="rate-values mono"><span><ArrowUp size={12} />{formatKiB(activeNic.transmit / 1024)}/s</span><span><ArrowDown size={12} />{formatKiB(activeNic.receive / 1024)}/s</span></div> : <span>暂无网卡数据</span>}
           {activeNic && <select aria-label="监控网卡" value={activeNic.name} onChange={event => setNic(event.target.value)}>
             {info.interfaces.map(item => <option key={item.name}>{item.name}</option>)}
           </select>}
         </div>
-        {activeNic ? <>
-          <div className="rate-values mono"><span><ArrowUp size={12} />{formatKiB(activeNic.transmit / 1024)}/s</span><span><ArrowDown size={12} />{formatKiB(activeNic.receive / 1024)}/s</span></div>
-          <Samples label={`${activeNic.name} 发送和接收速率`} data={network[activeNic.name] ?? []} />
-        </> : <p className="monitor-note">暂无网卡数据</p>}
+        <Samples label="网卡发送和接收速率" data={activeNic ? network[activeNic.name] ?? [] : []} format={value => formatKiB(value / 1024)} />
+      </section>
+      <section className="monitor-block monitor-graph">
+        <button className="monitor-hit" aria-label="打开路由" aria-pressed={selected === 'routes'} onClick={() => onOpen('routes')} />
+        <div className="monitor-graph-head response-head"><span className="mono">{info.responseMs === undefined ? '—' : `${info.responseMs} ms`}</span><span>本机</span></div>
+        <Samples label="SSH 请求响应时间" data={latency} format={value => String(Math.round(value))} />
       </section>
       <section className="monitor-block">
-        <div className="monitor-title">SSH 响应<span className="mono">{info.responseMs === undefined ? '—' : `${info.responseMs} ms`}</span></div>
-        {latency.length > 0 && <Samples label="SSH 请求响应时间" data={latency} />}
-      </section>
-      <section className="monitor-block">
-        <div className="monitor-title">挂载点</div>
         {info.mounts.length ? <table className="monitor-table mount-table"><thead><tr><th>路径</th><th>可用 / 总量</th></tr></thead><tbody>
           {info.mounts.map((mount, index) => <tr key={`${mount.path}:${index}`}><td title={mount.path}>{mount.path}</td>
             <td title={`已使用 ${mount.percent}%`} style={{ background: `linear-gradient(to left, #2a3a33 ${mount.percent}%, transparent ${mount.percent}%)` }}>{formatKiB(mount.availableKiB)} / {formatKiB(mount.totalKiB)}</td></tr>)}
@@ -159,13 +156,14 @@ function Metric({ label, value, detail }: { label: string; value?: number; detai
   </dd></div>
 }
 
-function Samples({ label, data }: { label: string; data: Sample[] }) {
-  const max = Math.max(1, ...data.flatMap(([a, b]) => [a, b ?? 0]))
+function Samples({ label, data, format }: { label: string; data: Sample[]; format(value: number): string }) {
+  const max = Math.max(0, ...data.flatMap(([a, b]) => [a, b ?? 0]))
   return <div className="monitor-chart" role="img" aria-label={label}>
-    {data.map(([first, second], index) => <span key={index}>
-      <i style={{ height: `${first / max * 100}%` }} />
-      {second !== undefined && <i style={{ height: `${second / max * 100}%` }} />}
-    </span>)}
+    <div className="monitor-axis" aria-hidden="true">{[1, .67, .33].map(scale => <span key={scale}>{format(max * scale)}</span>)}</div>
+    <div className="monitor-bars">{data.map(([first, second], index) => <span key={index}>
+      <i style={{ height: `${first / (max || 1) * 100}%` }} />
+      {second !== undefined && <i style={{ height: `${second / (max || 1) * 100}%` }} />}
+    </span>)}</div>
   </div>
 }
 

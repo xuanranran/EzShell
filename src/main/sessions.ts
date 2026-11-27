@@ -20,9 +20,11 @@ type Session = {
   id: string; phase: 'opening' | 'ready' | 'closed'; stream?: ClientChannel; terminal?: IPty
   host?: Host; abort: AbortController; trace?: Promise<DiagnosticSection[]>
   sampling: HostSamplingState; monitoring?: Promise<HostStats>
+  cloud?: CloudSshSource
   clients: Client[]; forwarders: Map<string, ActiveForward>; sftp?: Promise<SFTPWrapper>
 }
 type TrustRequest = { host: Host; fingerprint: string }
+export type CloudSshSource = { host: Host; secret: Secret; privateKey?: string; fingerprints: string[] }
 
 export class Sessions {
   private readonly running = new Map<string, Session>()
@@ -36,16 +38,17 @@ export class Sessions {
     private readonly loadProxySecret: (id: string) => Promise<string | undefined> = async () => undefined,
   ) {}
 
-  async create(request: SessionRequest) {
+  async create(request: SessionRequest, cloud?: CloudSshSource) {
     if (this.running.has(request.id)) throw new Error('会话 ID 已被占用。')
     if (this.running.size >= 48) throw new Error('已达到会话数量上限。')
-    const session: Session = { id: request.id, phase: 'opening', clients: [], forwarders: new Map(), abort: new AbortController(), sampling: {} }
+    const session: Session = { id: request.id, phase: 'opening', clients: [], forwarders: new Map(), abort: new AbortController(), sampling: {}, cloud }
     this.running.set(session.id, session)
     try {
-      if (request.hostId) {
-        session.host = this.store.host(request.hostId)
+      if (cloud || request.hostId) {
+        session.host = cloud?.host ?? this.store.host(request.hostId!)
         await this.openSsh(session, session.host, request)
       } else await this.openLocal(session, request)
+      session.cloud = undefined
       this.requireOpen(session)
       session.phase = 'ready'
       this.publish({ id: session.id, kind: 'status', status: 'ready' })
@@ -96,7 +99,7 @@ export class Sessions {
   }
 
   private async connect(session: Session, host: Host, override?: Secret, sock?: ClientChannel) {
-    const secret = { ...await this.loadSecret(host.id), ...override }
+    const secret = { ...(session.cloud?.secret ?? await this.loadSecret(host.id)), ...override }
     const config: ConnectConfig = {
       host: host.host, port: host.port, username: host.username, readyTimeout: 20000,
       keepaliveInterval: 15000, keepaliveCountMax: 3,
@@ -110,8 +113,11 @@ export class Sessions {
       if (!config.agent) throw new Error('没有找到 SSH Agent。')
     } else {
       const keyPath = host.keyId ? this.store.key(host.keyId).path : host.keyPath
-      if (!keyPath) throw new Error('请先为该连接选择 SSH 私钥文件。')
-      config.privateKey = await readPrivateKey(keyPath)
+      if (session.cloud?.privateKey) config.privateKey = session.cloud.privateKey
+      else {
+        if (!keyPath) throw new Error('请先为该连接选择 SSH 私钥文件。')
+        config.privateKey = await readPrivateKey(keyPath)
+      }
       config.passphrase = secret.passphrase
     }
     this.requireOpen(session)
@@ -121,19 +127,23 @@ export class Sessions {
     } else config.sock = sock
     this.requireOpen(session)
     const endpoint = JSON.stringify([host.host.toLowerCase(), host.port])
+    const cloud = session.cloud
     let verifyError: string | undefined
     config.hostVerifier = (key: Buffer, done: (trusted: boolean) => void) => {
       const fingerprint = 'SHA256:' + createHash('sha256').update(key).digest('base64').replace(/=+$/, '')
+      const keyType = key.length > 4 && key.readUInt32BE(0) < 200 ? key.toString('ascii', 4, 4 + key.readUInt32BE(0)) : ''
+      const publicKey = /^[a-z0-9@._+-]+$/i.test(keyType) ? `${keyType} ${key.toString('base64')}` : undefined
       void (async () => {
-        const known = this.store.fingerprint(endpoint)
-        if (known && known !== fingerprint) {
+        const local = cloud ? undefined : this.store.fingerprint(endpoint)
+        const known = cloud?.fingerprints ?? (local ? [local] : [])
+        if (known.length && !known.includes(fingerprint)) {
           throw new Error('SSH 主机密钥与此前信任的指纹不同。请先核实服务器身份。')
         }
-        if (!known) {
+        if (!known.length) {
           if (!await this.confirm({ host, fingerprint })) throw new Error('你取消了主机指纹验证。')
           this.requireOpen(session)
-          await this.store.saveFingerprint(endpoint, fingerprint)
         }
+        if (!cloud && (!local || (publicKey && !this.store.hostPublicKey(endpoint)))) await this.store.saveFingerprint(endpoint, fingerprint, publicKey)
         this.requireOpen(session)
         done(true)
       })().catch(error => {

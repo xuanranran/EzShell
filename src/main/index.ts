@@ -4,7 +4,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { z } from 'zod'
-import { diagnosticSchema, fileKindSchema, finalShellCredentials, hostSchema, localShellSchema, proxySchema, quickSchema, secretSchema, type Secret } from '../shared/api'
+import { diagnosticSchema, fileKindSchema, finalShellCredentials, hostSchema, localShellSchema, proxySchema, quickSchema, secretSchema, termiusCredentials, termiusHostInput, type Secret } from '../shared/api'
 import { fileMenu, processMenu, RemoteFileTools, terminalMenu } from './remote-file-tools'
 import { pullFinalShell } from './finalshell-cloud'
 import { findFinalShellThemes } from './finalshell-themes'
@@ -12,6 +12,7 @@ import { generatePrivateKey, publicIdentity, readPrivateKey } from './keys'
 import { availableShells } from './local-shells'
 import { Sessions } from './sessions'
 import { detectFinalShell, readBackup, readFinalShell, Store, writeAtomic } from './store'
+import { TermiusVault, type CloudKey } from './termius-vault'
 
 const rendererPath = path.join(__dirname, '../renderer/index.html')
 const rendererUrl = pathToFileURL(rendererPath).href
@@ -23,7 +24,8 @@ const rows = z.number().int().min(1).max(600)
 const sshHost = hostSchema.shape.host
 const remotePath = z.string().min(1).max(4096).refine(value => !value.includes('\0'))
 const basename = z.string().min(1).max(255).refine(value => !/[\/\\\0]/.test(value) && !['.', '..'].includes(value))
-const request = z.object({ id: uuid, hostId: uuid.optional(), secret: secretSchema.optional(), localShell: localShellSchema.optional(), cols, rows })
+const request = z.object({ id: uuid, hostId: uuid.optional(), termiusHostId: z.string().min(1).max(80).optional(), secret: secretSchema.optional(), localShell: localShellSchema.optional(), cols, rows })
+  .refine(value => !(value.hostId && value.termiusHostId))
 const fileEdit = z.object({ path: remotePath, text: z.string().max(1048576), version: z.string().regex(/^[a-f0-9]{64}$/) })
 
 let mainWindow: BrowserWindow | undefined
@@ -80,14 +82,26 @@ async function start() {
   const send = (name: string, payload: unknown) => {
     if (!window.isDestroyed()) window.webContents.send('workbench:' + name, payload)
   }
+  const deviceFile = path.join(app.getPath('userData'), 'termius-device.json')
+  const termius = new TermiusVault(async () => {
+    try { return uuid.parse(JSON.parse(await readFile(deviceFile, 'utf8')).id) }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      const id = randomUUID()
+      await writeAtomic(deviceFile, { id })
+      return id
+    }
+  }, view => send('termius', view))
+  window.once('closed', () => termius.dispose())
+  const localSecret = async (id: string) => {
+    const encoded = store.secret(id)
+    if (!encoded) return {}
+    const decrypted = await safeStorage.decryptStringAsync(Buffer.from(encoded, 'base64'))
+    return secretSchema.parse(JSON.parse(decrypted.result))
+  }
   const connections = new Sessions(
     store,
-    async id => {
-      const encoded = store.secret(id)
-      if (!encoded) return {}
-      const decrypted = await safeStorage.decryptStringAsync(Buffer.from(encoded, 'base64'))
-      return secretSchema.parse(JSON.parse(decrypted.result))
-    },
+    localSecret,
     async ({ host, fingerprint }) => {
       const confirm = await dialog.showMessageBox(window, {
         type: 'warning', title: 'SSH 主机指纹', message: `首次连接 ${host.host}:${host.port}`,
@@ -125,6 +139,85 @@ async function start() {
   const at = z.tuple([uuid, remotePath])
 
   handle('workspace', empty, () => store.workspace)
+  const cloudId = z.string().min(1).max(80)
+  const cloudKind = z.enum(['host', 'key', 'fingerprint'])
+  const endpointSchema = z.tuple([sshHost, remotePort])
+  const displayEndpoint = ([host, port]: z.infer<typeof endpointSchema>) => port === 22 ? host : `[${host}]:${port}`
+  const localKeyForCloud = async (keyPath: string, name: string, passphrase?: string): Promise<CloudKey> => {
+    const privateKey = await readPrivateKey(keyPath)
+    const identity = publicIdentity(privateKey, passphrase || '')
+    return { name, privateKey: privateKey.toString('utf8'), publicKey: identity.publicKey, passphrase }
+  }
+  const copyKeyToLocal = async (key: CloudKey) => {
+    const identity = publicIdentity(key.privateKey, key.passphrase || '')
+    const current = store.resources.keys.find(item => item.fingerprint === identity.fingerprint)
+    if (current) return current.id
+    const id = randomUUID()
+    const directory = path.join(app.getPath('userData'), 'keys')
+    const privatePath = path.join(directory, id)
+    await mkdir(directory, { recursive: true, mode: 0o700 })
+    await writeFile(privatePath, key.privateKey, { mode: 0o600, flag: 'wx' })
+    try { await store.saveKey({ id, name: key.name.slice(0, 160), path: privatePath, ...identity }) }
+    catch (error) { await rm(privatePath, { force: true }); throw error }
+    return id
+  }
+  handle('termiusView', empty, () => termius.view())
+  handle('termiusLogin', z.tuple([termiusCredentials]), async credentials => {
+    try { return await termius.login(credentials) }
+    catch (error) {
+      if (error instanceof z.ZodError) {
+        throw new Error('Termius 返回了当前版本无法识别的字段（' + error.issues.map(issue => issue.path.join('.')).slice(0, 4).join('、') + '）。')
+      }
+      throw error
+    }
+  })
+  handle('termiusLogout', empty, () => termius.logout())
+  handle('termiusRefresh', empty, () => termius.refresh())
+  handle('termiusSave', z.tuple([termiusHostInput]), input => termius.saveHost(input))
+  handle('termiusRemove', z.tuple([cloudKind, cloudId, z.string().length(64).optional()]), (kind, id, revision) => termius.remove(kind, id, revision))
+  handle('termiusLocalFingerprints', empty, () => store.hostKeyEndpoints().flatMap(id => {
+    try { return [{ id, label: displayEndpoint(endpointSchema.parse(JSON.parse(id))) }] }
+    catch { return [] }
+  }))
+  handle('termiusCopyIn', z.tuple([cloudKind, z.string().min(1).max(512), z.string().max(4096).optional()]), async (kind, id, passphrase) => {
+    const account = termius.accountId
+    if (!account) throw new Error('请先登录 Termius。')
+    if (kind === 'fingerprint') {
+      const endpoint = endpointSchema.parse(JSON.parse(id))
+      const key = store.hostPublicKey(id)
+      if (!key) throw new Error('本地记录尚未保存公钥，请先重新连接该主机。')
+      return termius.saveFingerprint(displayEndpoint(endpoint), key, account)
+    }
+    if (kind === 'key') {
+      const key = store.key(uuid.parse(id))
+      return termius.saveKey(await localKeyForCloud(key.path, key.name, passphrase), account)
+    }
+    const host = store.host(uuid.parse(id))
+    if (host.proxyId || host.jumpId) throw new Error('含代理或跳板的连接需先在 Termius 中单独配置。')
+    const secret = await localSecret(id)
+    const keyPath = host.auth === 'key' ? host.keyId ? store.key(host.keyId).path : host.keyPath : undefined
+    if (host.auth === 'key' && !keyPath) throw new Error('此连接还没有可复制的本地私钥。')
+    const key = keyPath ? await localKeyForCloud(keyPath, host.name, secret.passphrase) : undefined
+    return termius.saveHost({ ...host, password: secret.password }, key, account)
+  })
+  handle('termiusCopyOut', z.tuple([cloudKind, cloudId]), async (kind, id) => {
+    if (kind === 'fingerprint') {
+      const { hosts, key, fingerprint } = termius.localFingerprint(id)
+      if (!fingerprint) throw new Error('此 Termius 主机指纹缺少可验证的公钥。')
+      const endpoints = hosts.split(',').map(value => {
+        const bracket = /^\[([^\]]+)\]:(\d+)$/.exec(value.trim())
+        return endpointSchema.parse(bracket ? [bracket[1].toLowerCase(), Number(bracket[2])] : [value.trim().toLowerCase(), 22])
+      })
+      await store.saveFingerprints(endpoints.map(endpoint => ({ endpoint: JSON.stringify(endpoint), fingerprint, publicKey: key })))
+      return
+    }
+    if (kind === 'key') { await copyKeyToLocal(termius.localKey(id)); return }
+    const host = termius.localHost(id)
+    const input = hostSchema.parse({ ...host, id: undefined, auth: host.key ? 'key' : host.password ? 'password' : 'agent' })
+    const secret = host.password || host.key?.passphrase ? await protect(JSON.stringify({ password: host.password, passphrase: host.key?.passphrase })) : undefined
+    const keyId = host.key ? await copyKeyToLocal(host.key) : undefined
+    await store.saveHost({ ...input, keyId }, secret)
+  })
   handle('resources', empty, () => store.resources)
   handle('localShells', empty, availableShells)
   handle('finalShellThemes', empty, () => findFinalShellThemes(finalShellRoots))
@@ -214,7 +307,17 @@ async function start() {
     } finally { syncing = false }
   })
 
-  handle('createSession', z.tuple([request]), params => connections.create(params))
+  handle('createSession', z.tuple([request]), params => {
+    if (!params.termiusHostId) return connections.create(params)
+    try {
+      const source = termius.localHost(params.termiusHostId)
+      const host = hostSchema.parse({ ...source, id: undefined, auth: source.key ? 'key' : source.password ? 'password' : 'agent' })
+      return connections.create(params, { host: { ...host, id: params.id }, privateKey: source.key?.privateKey,
+        secret: { password: source.password, passphrase: source.key?.passphrase }, fingerprints: termius.fingerprintsFor(host.host, host.port) })
+    } catch {
+      send('session', { id: params.id, kind: 'status', status: 'error', message: 'Termius 连接不可用。请检查 Vault 登录状态和连接资料。' })
+    }
+  })
   handle('closeSession', id, value => connections.close(value))
   handle('readTerminalClipboard', empty, async () => (await clipboard.readText()).slice(0, 1024 * 1024))
   handle('writeTerminalClipboard', z.tuple([z.string().max(1024 * 1024)]), text => clipboard.writeText(text))

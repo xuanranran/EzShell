@@ -46,12 +46,26 @@ export const finalShellCredentials = z.object({
 export type FinalShellCredentials = z.infer<typeof finalShellCredentials>
 export type FinalShellResult = { added: number; skipped: number; commandsAdded: number; snapshots: number }
 
+export const termiusCredentials = z.object({
+  email: z.email().max(254), password: z.string().min(1).max(4096), otp: z.string().trim().min(1).max(32).optional(),
+  initialize: z.boolean().optional(),
+})
+export type TermiusCredentials = z.infer<typeof termiusCredentials>
+export const termiusHostInput = hostSchema.pick({ name: true, host: true, port: true, username: true, group: true }).extend({
+  password: z.string().max(4096).optional(), key: z.string().max(80).optional(),
+})
+export type TermiusHostInput = z.infer<typeof termiusHostInput>
+export type TermiusHost = { id: string; name: string; host: string; port: number; username: string; group: string; revision: string }
+export type TermiusItemKind = 'host' | 'key' | 'fingerprint'
+export type TermiusView = { email?: string; refreshed?: number; error?: string; hosts: TermiusHost[];
+  keys: { id: string; name: string; fingerprint?: string }[]; fingerprints: { id: string; hosts: string; fingerprint?: string }[] }
+
 export type HostInput = z.infer<typeof hostSchema>
 export type Host = HostInput & { readonly id: string }
 export type QuickInput = z.infer<typeof quickSchema>
 export type QuickCommand = QuickInput & { readonly id: string }
 export type Secret = z.infer<typeof secretSchema>
-export type SessionRequest = { id: string; hostId?: string; localShell?: LocalShell; secret?: Secret; cols: number; rows: number }
+export type SessionRequest = { id: string; hostId?: string; termiusHostId?: string; localShell?: LocalShell; secret?: Secret; cols: number; rows: number }
 export type SessionEvent =
   | { id: string; kind: 'output'; data: Uint8Array | string }
   | { id: string; kind: 'status'; status: 'ready' | 'closed' | 'error'; message?: string }
@@ -103,6 +117,16 @@ export interface DesktopApi {
   exportWorkspace(): Promise<boolean>
   openVendor(): Promise<void>
   finalShellPull(credentials: FinalShellCredentials): Promise<FinalShellResult>
+  termiusView(): Promise<TermiusView>
+  termiusLogin(credentials: TermiusCredentials): Promise<TermiusView>
+  termiusLogout(): Promise<void>
+  termiusRefresh(): Promise<TermiusView>
+  termiusSave(input: TermiusHostInput): Promise<TermiusView>
+  termiusRemove(kind: TermiusItemKind, id: string, revision?: string): Promise<TermiusView>
+  termiusCopyIn(kind: TermiusItemKind, id: string, passphrase?: string): Promise<TermiusView>
+  termiusCopyOut(kind: TermiusItemKind, id: string): Promise<void>
+  termiusLocalFingerprints(): Promise<{ id: string; label: string }[]>
+  onTermius(listener: (view: TermiusView) => void): () => void
   createSession(request: SessionRequest): Promise<void>
   sessionData(id: string, data: string): void
   resizeSession(id: string, cols: number, rows: number): void

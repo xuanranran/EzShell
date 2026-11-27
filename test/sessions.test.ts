@@ -16,7 +16,8 @@ const fakeSecret = 'workbench-fixture-password'
 const fileMode = 0o100644
 const diskSample = '/dev/root 100 75 25 75% /\n/dev/test 1000 1 999 1% /mnt/test disk\n'
 const hostSample = [
-  '---uptime---\nup 1 day', '---mem---\nMemTotal: 1000 kB\nMemAvailable: 750 kB\nSwapTotal: 100 kB\nSwapFree: 50 kB',
+  '---uptime---\n16:51:28 up 3 days, 4:45, load average: 0.82, 0.50, 0.57', '---clock---\n276300.25',
+  '---mem---\nMemTotal: 1000 kB\nMemAvailable: 750 kB\nSwapTotal: 100 kB\nSwapFree: 50 kB',
   '---load---\n0.20 0.30 0.40',
   '---cpu---\ncpu 10 0 10 80 0 0 0 0', '---cpuend---\ncpu 15 0 15 90 0 0 0 0', '---cores---\n2',
   '---ticks---\n42\t700\t10\n43\t500\t50', '---process---\n42\t700\t12\troot\t2048\tsample proc\n43\t501\t1\tuser\t\tnew process',
@@ -115,6 +116,8 @@ test('opens SSH, lists SFTP files and samples live health while file system stat
   })
   assert.equal(trusted, 1)
   const stats = await service.stats(id)
+  assert.equal(stats.uptime, '3 天')
+  assert.equal(stats.load, '0.20, 0.30, 0.40')
   assert.equal(stats.cpu, 50)
   assert.equal(stats.memoryPercent, 25)
   assert.equal(stats.swapPercent, 50)
