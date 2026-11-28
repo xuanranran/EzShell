@@ -20,7 +20,7 @@ type DialogState = (
   | { kind: 'auth'; host: Host; replace?: ConnectionSlot; keepOpen?: boolean }
   | { kind: 'command'; command?: QuickCommand }
   | { kind: 'cloud' }
-  | { kind: 'termius'; transfer?: TermiusTransfer; clipboard?: ConnectionClipboard; fromSettings?: boolean }
+  | { kind: 'termius'; transfer?: TermiusTransfer; clipboard?: ConnectionClipboard }
   | { kind: 'import' | 'importText'; group?: string }
   | { kind: 'connections' }
   | { kind: 'shortcuts' }
@@ -310,7 +310,7 @@ export function App() {
   function openConnectionProperties(session: Tab) {
     const host = workspace.hosts.find(item => item.id === session.hostId)
     if (host) setDialog({ kind: 'host', host })
-    else if (session.termiusHostId) setDialog(termius?.email ? { kind: 'termius' } : { kind: 'settings' })
+    else if (session.termiusHostId) setDialog({ kind: 'termius' })
     else if (session.address) message('此连接已从连接管理器中移除。')
     else setDialog({ kind: 'settings' })
   }
@@ -481,7 +481,8 @@ export function App() {
       <div className="brand"><img className="brand-mark" src={logo} alt="" /><strong>EzShell</strong></div>
       <div className="title-actions">
         <button className="text-button" onClick={() => setDialog({ kind: 'cloud' })}><Cloud size={16} /> FinalShell 云同步</button>
-        {termius?.email && <button className="text-button" onClick={() => setDialog({ kind: 'termius' })}><Cloud size={16} /> Termius</button>}
+        <button className="text-button" title={termius?.email ? '打开 Termius 个人 Vault' : '登录 Termius'}
+          onClick={() => setDialog({ kind: 'termius' })}><Cloud size={16} /> Termius</button>
         <button className="icon-button" title="工作台设置" onClick={() => setDialog({ kind: 'settings' })}><Settings2 size={17} /></button>
       </div>
     </header>
@@ -637,7 +638,7 @@ export function App() {
         <p>该 SSH 会话已断开。</p>}
     </Modal>}
     {dialog?.kind === 'termius' && <TermiusDialog hosts={workspace.hosts} resources={resources} transfer={dialog.transfer}
-      onClose={dialog.fromSettings ? () => setDialog({ kind: 'settings' }) : returnToManager}
+      onClose={returnToManager}
       onConnect={connectTermius} onCopied={() => Promise.all([refresh(), api().resources().then(setResources)])}
       onTransferred={count => {
         if (dialog.clipboard) setConnectionClip(current => current === dialog.clipboard ? undefined : current)
@@ -688,8 +689,6 @@ export function App() {
         <button className="muted-button" onClick={() => setDialog({ kind: 'shortcuts' })}><Keyboard size={15} /> 快捷键</button>
         <button className="muted-button" onClick={() => setDialog({ kind: 'resources', mode: 'keys' })}><KeyRound size={15} /> 密钥管理</button>
         <button className="muted-button" onClick={() => setDialog({ kind: 'resources', mode: 'proxies' })}><Cable size={15} /> 代理服务器</button>
-        {!termius?.email && <button className="muted-button" onClick={() => setDialog({ kind: 'termius', fromSettings: true })}>
-          <Cloud size={15} /> 云端账号</button>}
       </div>
       <div className="dialog-actions">
         <button className="muted-button" onClick={() => api().exportWorkspace().then(saved => saved && setNotice({ type: 'success', text: '本地备份已保存。' })).catch(message)}>

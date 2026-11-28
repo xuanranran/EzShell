@@ -38,7 +38,7 @@ jobs:
           - macOS 13 或更新版本可使用 DMG。Intel 芯片 Mac 下载 `x64`，Apple 芯片 Mac 下载 `arm64`。
           - macOS 包使用临时签名，未通过 Apple 公证。
           - Termius 个人 Vault 同步使用 EzShell 自带的登录和加密实现，各平台均可独立运行。
-          - 修复 Electron 运行时缺少 Termius 登录所需加密算法导致的启动错误。
+          - 顶栏的「Termius」按钮可直接登录，登录后从同一入口打开个人 Vault。
           EOF
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
             --title "EzShell $version" --notes-file "$RUNNER_TEMP/ezshell-release-notes.md"
