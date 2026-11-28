@@ -84,6 +84,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      - name: Mark the bundled macOS PTY helper executable
+        if: matrix.platform == 'macos'
+        run: chmod +x node_modules/node-pty/prebuilds/darwin-${{ matrix.arch }}/spawn-helper
       - run: npm run package:${{ matrix.task }} -- --${{ matrix.arch }}
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
@@ -109,7 +112,8 @@ jobs:
           bundle=$(find release -maxdepth 2 -type d -name EzShell.app -print -quit)
           test -n "$bundle"
           codesign --verify --deep --strict "$bundle"
-          platform_dir="$PWD/$bundle/Contents/Resources/app.asar.unpacked/node_modules/node-pty"
+          resources="$PWD/$bundle/Contents/Resources"
+          test -x "$resources/app.asar.unpacked/node_modules/node-pty/prebuilds/darwin-${{ matrix.arch }}/spawn-helper"
           ELECTRON_RUN_AS_NODE=1 "$bundle/Contents/MacOS/EzShell" -e '
             const assert = require("node:assert/strict")
             const { spawn } = require(process.argv[1])
@@ -123,7 +127,7 @@ jobs:
               assert.match(output, /ezshell-pty/)
               clearTimeout(timeout)
             })
-          ' "$platform_dir" '${{ matrix.arch }}'
+          ' "$resources/app.asar/node_modules/node-pty" '${{ matrix.arch }}'
       - name: Upload verified packages to the draft
         if: startsWith(github.ref, 'refs/tags/v')
         env:
