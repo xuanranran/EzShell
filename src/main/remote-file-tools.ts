@@ -3,28 +3,43 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { dialog, Menu, shell, type BrowserWindow, type MenuItemConstructorOptions } from 'electron'
-import type { FileEdit, FileEntry, FileMenuAction, ProcessMenuAction, TerminalMenuAction } from '../shared/api'
+import type { FileEdit, FileEntry, FileMenuAction, FileOpenPreferences, NetworkMenuAction, ProcessMenuAction, TabMenuAction, TerminalMenuAction, TransferMenuAction } from '../shared/api'
 import type { Sessions } from './sessions'
 import { writeAtomic } from './store'
 
-export function fileMenu(window: BrowserWindow, kind?: FileEntry['kind']) {
+export function fileMenu(window: BrowserWindow, kind?: FileEntry['kind'], tree = false, preferences: FileOpenPreferences = { mode: 'text', editor: 'builtIn' },
+  selection = { count: kind ? 1 : 0, exportable: kind === 'file', paste: false }) {
   return new Promise<FileMenuAction | null>(resolve => {
     let picked: FileMenuAction | null = null
     const item = (label: string, action: FileMenuAction, enabled = true): MenuItemConstructorOptions =>
       ({ label, enabled, click: () => { picked = action; resolve(action) } })
     const separator: MenuItemConstructorOptions = { type: 'separator' }
-    const file = kind === 'file'
-    const selected = kind !== undefined
-    Menu.buildFromTemplate([
+    const radio = (label: string, action: FileMenuAction, checked: boolean): MenuItemConstructorOptions =>
+      ({ ...item(label, action), type: 'radio', checked })
+    const selected = selection.count > 0
+    const single = selection.count === 1
+    const file = single && kind === 'file'
+    const transferActions = [item('剪切', 'cut', selected), item('移动到这里', 'paste', selection.paste)]
+    const treeItems = [item('刷新', 'refresh'), item('新建文件夹', 'mkdir'), separator,
+      item('重命名…', 'rename', selected), item('删除…', 'delete', selected), item('快速删除（rm 命令）', 'quickDelete', selected), separator,
+      item('复制路径', 'copy'), ...transferActions, item('下载', 'download', selected), item('上传…', 'upload'), separator,
+      item('重建目录树', 'rebuild'), item('文件权限…', 'permissions', selected)]
+    Menu.buildFromTemplate(tree ? treeItems : [
       item('刷新', 'refresh'), separator,
-      item('打开', 'open', selected),
-      { label: '打开方式', enabled: file, submenu: [item('内置文本编辑器', 'text'), item('系统关联程序', 'system')] },
-      { label: '选择文本编辑器', submenu: [item('CodeMirror', 'text', file), item('外部编辑器', 'external', file), separator, item('设置外部编辑器…', 'editor')] },
-      separator, item('复制路径', 'copy'), separator, item('下载', 'download', selected), item('上传…', 'upload'),
-      item('打包下载…', 'archive', selected), separator,
+      item('打开', 'open', single),
+      { label: '打开方式', enabled: file, submenu: [
+        radio('文本编辑器', 'preferText', preferences.mode === 'text'), radio('系统关联', 'preferSystem', preferences.mode === 'system'),
+      ] },
+      { label: '选择文本编辑器', submenu: [
+        radio('内置编辑器', 'preferBuiltIn', preferences.editor === 'builtIn'), radio('外部编辑器', 'preferExternal', preferences.editor === 'external'),
+        separator, item('设置外部编辑器…', 'editor'),
+      ] },
+      separator, item('复制路径', 'copy'), ...transferActions, separator, item('下载', 'download', selected),
+      item('准备拖出到本机', 'dragOut', selection.exportable), item('上传…', 'upload'),
+      item('打包传输…', 'archive', single), separator,
       { label: '新建', submenu: [item('文件夹', 'mkdir'), item('文件', 'createFile')] },
-      item('重命名…', 'rename', selected), item('删除…', 'delete', selected), item('递归删除…', 'recursive', kind === 'directory'),
-      separator, item('文件权限…', 'permissions', file || kind === 'directory'),
+      item('重命名…', 'rename', single), item('删除…', 'delete', selected), item('快速删除（rm 命令）', 'quickDelete', selected),
+      separator, item('文件权限…', 'permissions', file || (single && kind === 'directory')),
     ]).popup({ window, callback: () => setTimeout(() => resolve(picked), 0) })
   })
 }
@@ -47,8 +62,44 @@ export function terminalMenu(window: BrowserWindow, selected: boolean, connected
       { label: '粘贴', enabled: connected, click: () => resolve('paste') },
       { label: '粘贴选中文本', enabled: selected && connected, click: () => resolve('pasteSelection') },
       { type: 'separator' }, { label: '查找', click: () => resolve('find') },
-      { label: '清空缓存', click: () => resolve('clear') },
-      { label: '重新连接', enabled: !connected, click: () => resolve('reconnect') },
+      { type: 'separator' }, { label: '清空缓存', click: () => resolve('clear') },
+      { type: 'separator' }, { label: '重新连接', enabled: !connected, click: () => resolve('reconnect') },
+    ]).popup({ window, callback: () => setTimeout(() => resolve(null), 0) })
+  })
+}
+
+export function networkMenu(window: BrowserWindow, hasIp: boolean, hasPort: boolean) {
+  return new Promise<NetworkMenuAction | null>(resolve => {
+    Menu.buildFromTemplate([
+      { label: '复制 IP', enabled: hasIp, click: () => resolve('ip') },
+      { label: '复制端口', enabled: hasPort, click: () => resolve('port') },
+      { type: 'separator' }, { label: '路由追踪', enabled: hasIp, click: () => resolve('trace') },
+    ]).popup({ window, callback: () => setTimeout(() => resolve(null), 0) })
+  })
+}
+
+export function tabMenu(window: BrowserWindow, canDuplicate: boolean, canConnect: boolean, canConnectAll: boolean, canDisconnect: boolean, hasOthers: boolean) {
+  return new Promise<TabMenuAction | null>(resolve => {
+    Menu.buildFromTemplate([
+      { label: '复制标签', enabled: canDuplicate, click: () => resolve('duplicate') }, { type: 'separator' },
+      { label: '连接', enabled: canConnect, click: () => resolve('connect') },
+      { label: '连接全部', enabled: canConnectAll, click: () => resolve('connectAll') },
+      { label: '断开', enabled: canDisconnect, click: () => resolve('disconnect') }, { type: 'separator' },
+      { label: '关闭', click: () => resolve('close') },
+      { label: '关闭其他', enabled: hasOthers, click: () => resolve('closeOthers') },
+      { label: '关闭全部', click: () => resolve('closeAll') },
+    ]).popup({ window, callback: () => setTimeout(() => resolve(null), 0) })
+  })
+}
+
+export function transferMenu(window: BrowserWindow, state: { retry: boolean; downloaded: boolean; removable: boolean; canClear: boolean }) {
+  return new Promise<TransferMenuAction | null>(resolve => {
+    Menu.buildFromTemplate([
+      { label: '重试', enabled: state.retry, click: () => resolve('retry') },
+      { label: '打开', enabled: state.downloaded, click: () => resolve('open') },
+      { label: '打开所在位置', enabled: state.downloaded, click: () => resolve('reveal') },
+      { type: 'separator' }, { label: '删除记录', enabled: state.removable, click: () => resolve('remove') },
+      { label: '清空记录', enabled: state.canClear, click: () => resolve('clear') },
     ]).popup({ window, callback: () => setTimeout(() => resolve(null), 0) })
   })
 }

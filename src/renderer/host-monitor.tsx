@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, Copy, RefreshCw, Search, X } from 'lucide-react'
+import { createPortal } from 'react-dom'
+import { ArrowDown, ArrowUp, Copy, Search, X } from 'lucide-react'
 import type { DiagnosticSection, HostProcess, HostStats, ProcessDetails } from '../shared/api'
 import { cleanError } from './terminal'
+import { RouteTraceResults } from './route-trace'
+import { NetworkTable } from './network-table'
+import { DiagnosticDivider } from './diagnostic-divider'
 
 export const diagnosticTitles = { system: '系统信息', network: '网络', processes: '进程', routes: '路由' }
 export type DiagnosticPane = keyof typeof diagnosticTitles
@@ -9,26 +13,23 @@ const api = () => window.workbench
 type Sample = [number, number?]
 type ProcessOrder = 'cpu' | 'memoryKiB'
 
-export function useHostStats(id?: string) {
-  const [state, setState] = useState<{ id: string; info?: HostStats; failed: boolean; updated?: number }>()
-  const [busyId, setBusyId] = useState<string>()
+function useHostStats(id: string) {
+  const [state, setState] = useState<{ id: string; info?: HostStats; failed: boolean }>()
   const running = useRef<{ id: string } | undefined>(undefined)
   const refresh = useCallback(async () => {
-    if (!id || running.current?.id === id) return
+    if (running.current?.id === id) return
     const request = { id }
     running.current = request
-    setBusyId(id)
     try {
       const info = await api().stats(id)
-      if (running.current === request) setState({ id, info, failed: false, updated: Date.now() })
+      if (running.current === request) setState({ id, info, failed: false })
     } catch {
       if (running.current === request) setState(previous => ({ ...(previous?.id === id ? previous : { id }), failed: true }))
     } finally {
-      if (running.current === request) { running.current = undefined; setBusyId(undefined) }
+      if (running.current === request) running.current = undefined
     }
   }, [id])
   useEffect(() => {
-    if (!id) return
     void refresh()
     const interval = setInterval(refresh, 1000)
     return () => {
@@ -36,15 +37,16 @@ export function useHostStats(id?: string) {
       if (running.current?.id === id) running.current = undefined
     }
   }, [id, refresh])
-  return { info: state?.id === id ? state?.info : undefined, failed: state?.id === id && !!state?.failed,
-    updated: state?.id === id ? state?.updated : undefined, busy: !!id && busyId === id, refresh }
+  return { info: state?.id === id ? state.info : undefined, failed: state?.id === id && state.failed }
 }
 
 type MonitorState = ReturnType<typeof useHostStats>
 
-export function HostMonitor({ id, address, selected, onOpen, onProblem, monitor }: {
-  id: string; address: string; selected?: DiagnosticPane; onOpen(value: DiagnosticPane, order?: ProcessOrder): void; onProblem(error: unknown): void; monitor: MonitorState
+export function HostMonitor({ id, address, selected, visible, systemTarget, onOpen, onProblem }: {
+  id: string; address: string; selected?: DiagnosticPane; visible: boolean; systemTarget?: HTMLElement | null;
+  onOpen(value: DiagnosticPane, order?: ProcessOrder): void; onProblem(error: unknown): void
 }) {
+  const monitor = useHostStats(id)
   const { info, failed } = monitor
   const [network, setNetwork] = useState<Record<string, Sample[]>>({})
   const [latency, setLatency] = useState<Sample[]>([])
@@ -59,9 +61,9 @@ export function HostMonitor({ id, address, selected, onOpen, onProblem, monitor 
   }, [info])
   const activeNic = info?.interfaces.find(item => item.name === nic) ?? info?.interfaces.find(item => item.name !== 'lo') ?? info?.interfaces[0]
   const rankedProcesses = processOrder === 'cpu' ? info?.processes : info?.memoryProcesses
-  const usedAndTotal = (usage?: HostStats['ram']) => usage ? `${formatKiB(usage.usedKiB)} / ${formatKiB(usage.totalKiB)}` : undefined
+  const usedAndTotal = (usage?: HostStats['ram']) => usage ? `${formatMonitorSize(usage.usedKiB)}/${formatMonitorSize(usage.totalKiB)}` : undefined
 
-  return <section className="host-monitor" aria-label="主机监控">
+  return <><section className="host-monitor" aria-label="主机监控" hidden={!visible}>
     <div className="monitor-endpoint">
       <span>IP</span>
       <span className="mono host-address" title={address}>{address}</span>
@@ -82,7 +84,9 @@ export function HostMonitor({ id, address, selected, onOpen, onProblem, monitor 
           {([['memoryKiB', '内存'], ['cpu', 'CPU']] as const).map(([field, label]) => <th key={field} scope="col" aria-sort={processOrder === field ? 'descending' : 'none'}>
             <button type="button" aria-pressed={processOrder === field} onClick={() => setProcessOrder(field)}>{label}</button></th>)}
           <th scope="col">命令</th></tr></thead><tbody>
-          {rankedProcesses?.slice(0, 4).map(process => <tr key={process.pid}><td>{formatKiB(process.memoryKiB)}</td><td>{formatCpu(process.cpu)}</td><td title={process.name}>{process.name}</td></tr>)}
+          {rankedProcesses?.slice(0, 4).map(process => <tr key={process.pid}>
+            <ProcessUsageCells process={process} /><td title={process.name}>{process.name}</td>
+          </tr>)}
           {!rankedProcesses?.length && <tr><td colSpan={3}>暂无进程数据</td></tr>}
         </tbody></table>
       </section>
@@ -94,44 +98,42 @@ export function HostMonitor({ id, address, selected, onOpen, onProblem, monitor 
             {info.interfaces.map(item => <option key={item.name}>{item.name}</option>)}
           </select>}
         </div>
-        <Samples label="网卡发送和接收速率，每秒字节数" data={activeNic ? network[activeNic.name] ?? [] : []} format={formatRate} />
+        <Samples label="网卡发送和接收速率，每秒字节数" data={activeNic ? network[activeNic.name] ?? [] : []} format={formatRateAxis} />
       </section>
       <section className="monitor-block monitor-graph">
         <button className="monitor-hit" aria-label="打开路由" aria-pressed={selected === 'routes'} onClick={() => onOpen('routes')} />
-        <div className="monitor-graph-head response-head"><span className="mono">{info.responseMs === undefined ? '—' : `${info.responseMs} ms`}</span><span>本机</span></div>
+        <div className="monitor-graph-head response-head"><span className="mono">{info.responseMs === undefined ? '—' : `${info.responseMs}ms`}</span><span>本机</span></div>
         <Samples label="SSH 请求响应时间" data={latency} format={value => String(Math.round(value))} />
       </section>
       <section className="monitor-block monitor-mounts" aria-label="挂载路径" tabIndex={0}>
         {info.mounts.length ? <table className="monitor-table mount-table"><thead><tr><th>路径</th><th>可用 / 总量</th></tr></thead><tbody>
           {info.mounts.map((mount, index) => <tr key={`${mount.path}:${index}`}><td title={mount.path}>{mount.path}</td>
-            <td title={`已使用 ${mount.percent}%`} style={{ background: `linear-gradient(to left, #2a3a33 ${mount.percent}%, transparent ${mount.percent}%)` }}>{formatKiB(mount.availableKiB)} / {formatKiB(mount.totalKiB)}</td></tr>)}
+            <td title={`已使用 ${mount.percent}%`} style={{ background: `linear-gradient(to left, #2a3a33 ${mount.percent}%, transparent ${mount.percent}%)` }}>{formatMonitorSize(mount.availableKiB)}/{formatMonitorSize(mount.totalKiB)}</td></tr>)}
         </tbody></table> : <p className="monitor-note">暂无磁盘数据</p>}
       </section>
     </>}
-  </section>
+  </section>{systemTarget && createPortal(<SystemView monitor={monitor} />, systemTarget)}</>
 }
 
-export function SystemView({ monitor }: { monitor: MonitorState }) {
-  const { info, failed, refresh, updated, busy } = monitor
+function SystemView({ monitor }: { monitor: MonitorState }) {
+  const { info, failed } = monitor
   const sys = info?.system
-  const cpuNames = ['用户', 'Nice', '系统', '空闲', 'I/O 等待', '硬中断', '软中断', '虚拟化等待']
+  const cpuColumns = [['用户', 0], ['系统', 2], ['Nice', 1], ['空闲', 3], ['I/O 等待', 4],
+    ['硬中断', 5], ['软中断', 6], ['虚拟化等待', 7]] as const
   const spec = [['操作系统', sys?.distribution], ['内核', sys?.kernel], ['内核版本', sys?.release],
-    ['硬件架构', sys?.architecture], ['主机名', sys?.hostname], ['运行时间', info?.uptime], ['负载', info?.load]]
+    ['硬件架构', sys?.architecture], ['主机名称', sys?.hostname], ['运行时间', info?.uptime], ['负载', info?.load]]
   const memory = ([['内存', info?.ram], ['交换', info?.swapSpace]] as const).map(([name, item]) =>
-    [name, formatKiB(item?.totalKiB), formatKiB(item?.usedKiB), formatKiB(item?.availableKiB), formatCpu(item?.percent)])
+    [name, formatKiB(item?.totalKiB), formatKiB(item?.usedKiB), formatCpu(item?.percent), formatKiB(item?.availableKiB)])
   return <section className="diagnostic-view system-view" aria-label="系统信息">
-    <header><h2>系统信息</h2><small>{updated ? `更新于 ${new Date(updated).toLocaleTimeString('zh-CN')}` : ''}</small>
-      <button className="muted-button" disabled={busy} onClick={() => void refresh()}><RefreshCw size={14} />立即刷新</button>
-    </header>
     {failed ? <p className="field-error" role="alert">系统信息采集失败，稍后自动重试。</p> : !info && <p className="muted">正在读取系统信息…</p>}
     {info && <>
-      <section className="system-section"><h3>系统</h3><dl>{spec.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || '—'}</dd></div>)}</dl></section>
-      <section className="system-section"><h3>CPU</h3><DataTable columns={['型号', '逻辑核数', '频率', '缓存', 'BogoMIPS']}
+      <dl className="system-summary">{spec.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || '—'}</dd></div>)}</dl>
+      <section className="system-section"><h3>CPU</h3><DataTable columns={['名称', '核心数', '频率', '缓存', 'BogoMIPS']}
         rows={[[sys?.cpuModel, sys?.cores, sys?.frequency, sys?.cache, sys?.bogomips].map(value => String(value ?? '—'))]} />
-        <DataTable columns={cpuNames} rows={[cpuNames.map((_, index) => formatCpu(info.cpuBreakdown?.[index]))]} />
+        <DataTable columns={cpuColumns.map(([label]) => label)} rows={[cpuColumns.map(([, index]) => formatCpu(info.cpuBreakdown?.[index]))]} />
       </section>
-      <section className="system-section"><h3>内存</h3><DataTable columns={['资源', '总量', '已用', '可用', '占用率']} rows={memory} /></section>
-      <section className="system-section"><h3>网络接口</h3><DataTable columns={['接口', '已发送', '已接收', '发送速率', '接收速率']}
+      <section className="system-section"><h3>内存与交换</h3><DataTable columns={['资源', '总量', '已用', '占用率', '可用']} rows={memory} /></section>
+      <section className="system-section"><h3>网络接口</h3><DataTable columns={['名称', '已发送', '已接收', '发送速率', '接收速率']}
         rows={info.interfaces.map(item => [item.name, formatKiB(item.sentBytes / 1024), formatKiB(item.receivedBytes / 1024), formatRate(item.transmit), formatRate(item.receive)])} /></section>
       <section className="system-section"><h3>文件系统</h3><DataTable columns={['设备', '大小', '已用', '占用率', '可用', '挂载点']}
         rows={info.mounts.map(item => [item.device, formatKiB(item.totalKiB), formatKiB(item.usedKiB), formatCpu(item.percent), formatKiB(item.availableKiB), item.path])} /></section>
@@ -156,11 +158,35 @@ function formatKiB(value?: number) {
 const formatCpu = (value?: number) => value === undefined ? '—' : `${value}%`
 
 const speedUnits = ['B', 'K', 'M', 'G', 'T', 'P']
-function formatRate(bytes: number) {
+function formatCompactSize(bytes: number, decimalsBelow = 0) {
   let unit = Math.min(speedUnits.length - 1, Math.floor(Math.log2(Math.max(1, bytes)) / 10))
-  let value = Math.round(bytes / 1024 ** unit)
+  const scaled = bytes / 1024 ** unit
+  let value = unit > 0 && scaled < decimalsBelow ? Number(scaled.toFixed(1)) : Math.round(scaled)
   if (value >= 1024 && unit < speedUnits.length - 1) { unit++; value = 1 }
   return `${value}${speedUnits[unit]}`
+}
+
+const formatRate = (bytes: number) => formatCompactSize(bytes)
+const formatRateAxis = (bytes: number) => formatCompactSize(bytes, 100)
+const formatMonitorSize = (kib?: number, decimalsBelow = 100) => kib === undefined ? '—' : kib === 0 ? '0' : formatCompactSize(kib * 1024, decimalsBelow)
+
+function ProcessMeter({ kind, percent, label }: { kind: 'memory' | 'cpu'; percent?: number; label: string }) {
+  const title = percent === undefined ? label : kind === 'memory'
+    ? `${label} · 占主机总内存 ${Number(percent.toFixed(2))}%` : label
+  return <td className={`process-meter process-meter-${kind}`} title={title}>
+    <span className="process-meter-value">
+      {percent !== undefined && percent > 0 && <span className="process-meter-fill" aria-hidden="true"
+        style={{ width: `max(1px, ${Math.min(percent, 100)}%)` }} />}
+      <span>{label}</span>
+    </span>
+  </td>
+}
+
+function ProcessUsageCells({ process }: { process: HostProcess }) {
+  return <>
+    <ProcessMeter kind="memory" percent={process.memoryPercent} label={formatMonitorSize(process.memoryKiB, Infinity)} />
+    <ProcessMeter kind="cpu" percent={process.cpu} label={String(process.cpu ?? '—')} />
+  </>
 }
 
 function Metric({ label, value, detail }: { label: string; value?: number; detail?: string }) {
@@ -183,13 +209,14 @@ function Samples({ label, data, format }: { label: string; data: Sample[]; forma
 
 type SortField = 'pid' | 'user' | 'memoryKiB' | 'cpu' | 'name' | 'executable'
 const processColumns: [SortField, string][] = [
-  ['pid', 'PID'], ['user', '用户'], ['memoryKiB', '内存'], ['cpu', 'CPU'], ['name', '名称 / 命令行'], ['executable', '可执行文件'],
+  ['pid', 'PID'], ['user', '用户'], ['memoryKiB', '内存'], ['cpu', 'CPU'], ['name', '名称 / 命令行'], ['executable', '位置'],
 ]
 
 const processId = (process: HostProcess) => `${process.pid}:${process.started ?? ''}`
 
-export function DiagnosticView({ id, kind, address, viaRelay, disconnected, processOrder }: {
-  id: string; kind: Exclude<DiagnosticPane, 'system'>; address?: string; viaRelay?: boolean; disconnected?: boolean; processOrder?: ProcessOrder
+export function DiagnosticView({ id, kind, address, viaRelay, disconnected, processOrder, active, onTrace }: {
+  id: string; kind: Exclude<DiagnosticPane, 'system'>; address?: string; viaRelay?: boolean; disconnected?: boolean; processOrder?: ProcessOrder;
+  active: boolean; onTrace(host: string): void
 }) {
   const [report, setReport] = useState<DiagnosticSection[]>()
   const [processes, setProcesses] = useState<HostProcess[]>()
@@ -198,13 +225,20 @@ export function DiagnosticView({ id, kind, address, viaRelay, disconnected, proc
   const [query, setQuery] = useState('')
   const [details, setDetails] = useState<HostProcess[]>([])
   const [selectedDetail, setSelectedDetail] = useState('')
+  const [selectedRow, setSelectedRow] = useState('')
+  const [detailHeight, setDetailHeight] = useState(34)
+  const [environmentWidth, setEnvironmentWidth] = useState(35)
+  const pending = useRef<{ mode: string } | undefined>(undefined)
   const [sort, setSort] = useState<{ field: SortField; descending: boolean }>({ field: processOrder ?? 'cpu', descending: true })
   const detail = details.find(item => processId(item) === selectedDetail)
   const route = kind === 'routes'
+  const [routeMode, setRouteMode] = useState<'trace' | 'routes'>('trace')
+  const tracing = route && routeMode === 'trace'
   const openDetail = (process: HostProcess) => {
     const key = processId(process)
     setDetails(previous => previous.some(item => processId(item) === key) ? previous : [...previous, process])
     setSelectedDetail(key)
+    setSelectedRow(key)
   }
   const closeDetail = (key: string) => {
     const index = details.findIndex(item => processId(item) === key)
@@ -213,22 +247,39 @@ export function DiagnosticView({ id, kind, address, viaRelay, disconnected, proc
     if (selectedDetail === key) setSelectedDetail(next ? processId(next) : '')
   }
   async function processOptions(process: HostProcess) {
+    setSelectedRow(processId(process))
     try {
       const action = await api().processMenu(!!process.command, !!process.executable)
       if (action === 'details') openDetail(process)
       else if (action) await api().copyProcessText(String(process[action] ?? ''))
     } catch (error) { setError(cleanError(error)) }
   }
-  const reload = async () => {
-    setBusy(true)
-    setError('')
+  const reload = useCallback(async () => {
+    const request = { mode: route ? routeMode : kind }
+    if (pending.current?.mode === request.mode || disconnected) return
+    pending.current = request
     try {
-      if (kind === 'processes') setProcesses(await api().processes(id))
-      else setReport(await api().diagnostic(id, route ? 'trace' : kind))
-    } catch (error) { setError(cleanError(error)) }
-    finally { setBusy(false) }
-  }
-  useEffect(() => { if (!disconnected) void reload() }, [id, kind, disconnected])
+      if (kind === 'processes') {
+        const next = await api().processes(id)
+        if (pending.current === request) setProcesses(next)
+      } else {
+        const next = await api().diagnostic(id, route ? routeMode : kind)
+        if (pending.current === request) setReport(next)
+      }
+      if (pending.current === request) setError('')
+    } catch (error) {
+      if (pending.current === request) setError(cleanError(error))
+    } finally {
+      if (pending.current === request) { pending.current = undefined; setBusy(false) }
+    }
+  }, [id, kind, route, routeMode, disconnected])
+  useEffect(() => {
+    if (disconnected || !active) return
+    void reload()
+    if (route && routeMode === 'trace') return
+    const interval = setInterval(() => void reload(), 1000)
+    return () => clearInterval(interval)
+  }, [active, disconnected, route, routeMode, reload])
   useEffect(() => { if (processOrder) setSort({ field: processOrder, descending: true }) }, [processOrder])
   const filtered = processes?.filter(process => [process.pid, process.user, process.name, process.command, process.executable]
     .some(value => String(value ?? '').toLowerCase().includes(query.trim().toLowerCase())))
@@ -240,78 +291,113 @@ export function DiagnosticView({ id, kind, address, viaRelay, disconnected, proc
       const order = typeof left === 'number' && typeof right === 'number' ? left - right : String(left).localeCompare(String(right))
       return order * (sort.descending ? -1 : 1) || a.pid - b.pid
     })
-  return <section className={'diagnostic-view' + (kind === 'processes' ? ' process-view' : '')} aria-label={diagnosticTitles[kind]}>
-    <header><h2>{route ? '本机路由追踪' : diagnosticTitles[kind]}</h2>
-      {kind === 'processes' && <label className="diagnostic-search"><Search size={14} /><input aria-label="筛选进程" placeholder="PID、名称或命令" value={query} onChange={event => setQuery(event.target.value)} /></label>}
-      <button className="muted-button" disabled={busy || disconnected} onClick={() => void reload()}><RefreshCw size={14} />{route ? '重新追踪' : '刷新'}</button>
-    </header>
-    {route && <p className="diagnostic-target">本机 → <strong className="mono">{address}</strong>{viaRelay && <small>此处显示直达目标的探测结果，代理或跳板内的路径由其网络决定。</small>}</p>}
-    {error && <p className="field-error" role="alert">{error}</p>}
-    {disconnected && <p className="muted" role="status">此 SSH 会话已断开。</p>}
-    {!disconnected && busy && !report && !processes && <p className="muted" role="status">{route ? '正在探测路由跳点…' : '正在读取远程主机…'}</p>}
+  const status = disconnected ? '此 SSH 会话已断开。' : busy && !report && !processes ?
+    route && routeMode === 'trace' ? '正在探测路由跳点…' : '正在读取远程主机…' : ''
+  return <section className={`diagnostic-view ${kind === 'processes' ? 'process-view' : `${kind}-view`}${tracing ? ' trace-view' : ''}`} aria-label={diagnosticTitles[kind]}>
+    {kind === 'processes' && <div className="diagnostic-tools process-tools">
+      <label className="diagnostic-search"><Search size={14} /><input aria-label="筛选进程" placeholder="PID、名称或命令" value={query} onChange={event => setQuery(event.target.value)} /></label>
+    </div>}
+    {route && <div className="diagnostic-tools route-tools">
+      <select aria-label="路由视图" value={routeMode} disabled={disconnected} onChange={event => {
+        pending.current = undefined
+        setReport(undefined); setError(''); setBusy(true); setRouteMode(event.target.value === 'routes' ? 'routes' : 'trace')
+      }}><option value="trace">本机路由追踪</option><option value="routes">远端路由表</option></select>
+      {routeMode === 'trace' && <p className="diagnostic-target">本机 → <strong className="mono">{address}</strong>{viaRelay && <small>此处显示直达目标的探测结果，代理或跳板内的路径由其网络决定。</small>}</p>}
+    </div>}
+    {error && <p className="diagnostic-message field-error" role="alert">{error}</p>}
+    {status && <p className="diagnostic-message muted" role="status">{status}</p>}
     {filtered && <div className="diagnostic-section process-grid">
-      <table><thead><tr>{processColumns.map(([field, label]) => <th key={field} scope="col"
+      <table className="diagnostic-table" aria-label="进程列表">
+        <colgroup><col style={{ width: 90 }} /><col style={{ width: 70 }} /><col style={{ width: 70 }} /><col style={{ width: 80 }} /><col /><col /></colgroup>
+        <thead><tr>{processColumns.map(([field, label]) => <th key={field} scope="col"
         aria-sort={sort.field === field ? sort.descending ? 'descending' : 'ascending' : 'none'}>
         <button onClick={() => setSort({ field, descending: field === sort.field ? !sort.descending : field === 'cpu' || field === 'memoryKiB' })}>
           {label}{sort.field === field && <span aria-hidden="true">{sort.descending ? ' ↓' : ' ↑'}</span>}</button></th>)}</tr></thead>
-      <tbody>{filtered.map(process => <tr key={processId(process)} tabIndex={0} aria-selected={selectedDetail === processId(process)} onClick={() => openDetail(process)}
+      <tbody>{filtered.map(process => <tr key={processId(process)} tabIndex={0} aria-selected={selectedRow === processId(process)} onClick={() => openDetail(process)}
         onContextMenu={event => { event.preventDefault(); void processOptions(process) }} onKeyDown={event => {
           if (event.key === 'Enter') openDetail(process)
           if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) { event.preventDefault(); void processOptions(process) }
         }}>
-        <td>{process.pid}</td><td>{process.user}</td><td>{formatKiB(process.memoryKiB)}</td><td>{formatCpu(process.cpu)}</td>
+        <td>{process.pid}</td><td>{process.user}</td><ProcessUsageCells process={process} />
         <td title={process.command ?? process.name}><strong>{process.name}</strong>{process.command && process.command !== process.name && <span className="process-args">{process.command}</span>}</td>
         <td title={process.executable}>{process.executable ?? '—'}</td>
       </tr>)}</tbody></table>
       {filtered.length === 0 && <p className="monitor-note">没有匹配的进程。</p>}
     </div>}
-    {report?.map(section => <div className={route ? 'diagnostic-section trace-grid' : 'diagnostic-section'} key={section.title}>
-      {!route && <h3>{section.title}</h3>}
-      {section.columns ? <table><thead><tr>{section.columns.map(column => <th scope="col" key={column}>{column}</th>)}</tr></thead>
-        <tbody>{section.rows?.map((row, i) => <tr key={i}>{row.map((cell, j) => <td key={j}>{cell}</td>)}</tr>)}</tbody>
-      </table> : <pre className="mono">{section.text}</pre>}
+    {tracing ? <RouteTraceResults key={address} host={address} report={report} /> : report?.map(section => section.kind === 'endpoints' ?
+      <NetworkTable key={section.title} section={section} onTrace={onTrace} onProblem={error => setError(cleanError(error))} /> :
+      <div className="diagnostic-section trace-grid" key={section.title}>
+      {route && routeMode === 'routes' && <h3>{section.title}</h3>}
+      {section.columns ? <table className="diagnostic-table route-record-table" aria-label={section.title}><thead><tr>{section.columns.map(column => <th scope="col" key={column}>{column}</th>)}</tr></thead>
+        <tbody>{section.rows?.map((row, i) => <tr key={i}>{row.map((cell, j) => <td key={j}>{cell}</td>)}</tr>)}
+          {!section.rows?.length && <tr><td colSpan={section.columns.length}>{section.text ?? '暂无路由记录。'}</td></tr>}</tbody>
+      </table> : <p className="diagnostic-message muted">{section.text}</p>}
     </div>)}
-    {detail && <div className="process-details">
-      <div className="process-detail-tabs" role="tablist" aria-label="进程详情">
-        {details.map(process => <div className="process-detail-tab" key={processId(process)}>
-          <button type="button" role="tab" aria-selected={selectedDetail === processId(process)} onClick={() => setSelectedDetail(processId(process))}>
-            {process.pid} · {process.name}</button>
-          <button type="button" className="icon-button" title={`关闭进程 ${process.pid} 的详情`} onClick={() => closeDetail(processId(process))}><X size={13} /></button>
-        </div>)}
+    {detail && <>
+      <DiagnosticDivider direction="horizontal" label="调整进程详情高度" value={detailHeight} onChange={setDetailHeight} />
+      <div className="process-details" style={{ flexBasis: `${detailHeight}%` }}>
+        <div className="process-detail-tabs" role="tablist" aria-label="进程详情">
+          {details.map(process => <div className="process-detail-tab" key={processId(process)}>
+            <button type="button" role="tab" aria-selected={selectedDetail === processId(process)} onClick={() => { setSelectedDetail(processId(process)); setSelectedRow(processId(process)) }}>
+              {process.pid} · {process.name}</button>
+            <button type="button" className="icon-button" title={`关闭进程 ${process.pid} 的详情`} onClick={() => closeDetail(processId(process))}><X size={13} /></button>
+          </div>)}
+        </div>
+        {details.map(process => <ProcessDetail key={processId(process)} id={id} process={process} disconnected={disconnected}
+          selected={processId(process) === selectedDetail} active={active && processId(process) === selectedDetail}
+          environmentWidth={environmentWidth} resizeEnvironment={setEnvironmentWidth} />)}
       </div>
-      <ProcessDetail key={selectedDetail} id={id} process={detail} disconnected={disconnected} />
-    </div>}
+    </>}
   </section>
 }
 
-function ProcessDetail({ id, process, disconnected }: { id: string; process: HostProcess; disconnected?: boolean }) {
+function ProcessDetail({ id, process, disconnected, selected, active, environmentWidth, resizeEnvironment }: {
+  id: string; process: HostProcess; disconnected?: boolean; selected: boolean; active: boolean;
+  environmentWidth: number; resizeEnvironment(width: number): void
+}) {
   const [details, setDetails] = useState<ProcessDetails>()
   const [error, setError] = useState('')
   const [showEnv, setShowEnv] = useState(false)
+  const mounted = useRef(false)
+  const reading = useRef(false)
+  const lastRead = useRef(-Infinity)
   useEffect(() => {
-    if (disconnected) return
-    let active = true
-    setError('')
-    void api().processDetails(id, process.pid, process.started).then(result => {
-      if (active) setDetails(result)
-    }, failure => { if (active) setError(cleanError(failure)) })
-    return () => { active = false }
-  }, [id, process, disconnected])
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  const refresh = useCallback(async () => {
+    if (reading.current || performance.now() - lastRead.current < 950) return
+    reading.current = true
+    lastRead.current = performance.now()
+    try {
+      const next = await api().processDetails(id, process.pid, process.started)
+      if (mounted.current) { setDetails(next); setError('') }
+    } catch (failure) {
+      if (mounted.current) { setDetails(undefined); setError(cleanError(failure)) }
+    } finally { reading.current = false }
+  }, [id, process.pid, process.started])
+  useEffect(() => {
+    if (!active || disconnected) return
+    void refresh()
+    const timer = setInterval(() => void refresh(), 1000)
+    return () => clearInterval(timer)
+  }, [active, disconnected, refresh])
 
-  return <div className="process-detail-body" role="tabpanel" aria-label={`进程 ${process.pid} 的详情`}>
+  return <div className="process-detail-body" style={{ gridTemplateColumns: `minmax(0, 1fr) 6px minmax(140px, ${environmentWidth}%)` }}
+    hidden={!selected} role="tabpanel" aria-label={`进程 ${process.pid} 的详情`}>
     <div>
-      <dl>{[['PID', process.pid], ['名称', process.name], ['用户', process.user], ['CPU', formatCpu(process.cpu)],
-        ['内存', formatKiB(process.memoryKiB)], ['位置', details?.executable || process.executable],
+      <dl>{[['PID', process.pid], ['名称', process.name], ['位置', details?.executable || process.executable],
         ['工作目录', details?.cwd], ['命令行', process.command]].map(([label, value]) =>
         <div key={label}><dt>{label}</dt><dd className="mono">{value || '—'}</dd></div>)}</dl>
       {error && <p className="field-error" role="alert">{error}</p>}
-      {!details && !error && !disconnected && <p className="muted" role="status">正在读取进程详情…</p>}
     </div>
+    <DiagnosticDivider direction="vertical" label="调整环境变量宽度" value={environmentWidth} onChange={resizeEnvironment} />
     <div className="process-environment">
       <header><strong>环境变量</strong>
         {!!details?.environment?.length && <button type="button" className="text-button" aria-pressed={showEnv} onClick={() => setShowEnv(value => !value)}>{showEnv ? '隐藏值' : '显示值'}</button>}</header>
       {details?.environment?.length ? <DataTable columns={['变量', '值']} rows={details.environment.map(({ name, value }) => [name, showEnv ? value : '••••••'])} /> :
-        <p className="muted">{details?.environment ? '此进程没有环境变量。' : '暂无可读取的环境变量。'}</p>}
+        <p className="muted" role="status">{!details && !error && !disconnected ? '正在读取环境变量…' :
+          details?.environment ? '此进程没有环境变量。' : '暂无可读取的环境变量。'}</p>}
       {details?.truncated && <p className="muted">仅显示部分环境变量。</p>}
     </div>
   </div>

@@ -7,13 +7,13 @@ import { homedir } from 'node:os'
 import { pipeline } from 'node:stream/promises'
 import { Client, type ClientChannel, type ConnectConfig, type FileEntryWithStats, type SFTPWrapper } from 'ssh2'
 import { spawn, type IPty } from 'node-pty'
-import type { Diagnostic, DiagnosticSection, Directory, FileEdit, Forward, Host, HostStats, LocalShell, Secret, SessionEvent, SessionRequest, Transfer } from '../shared/api'
+import type { Diagnostic, DiagnosticSection, Directory, FileEdit, Forward, Host, HostStats, LocalShell, PermissionScope, Secret, SessionEvent, SessionRequest, Transfer } from '../shared/api'
 import { checksum, Store } from './store'
 import { readPrivateKey } from './keys'
 import { localProgram } from './local-shells'
 import { publishDownload } from './desktop-files'
 import { proxySocket } from './proxy'
-import { diagnosticReport, measureHost, readProcessDetails, readProcesses, traceRoute, type HostSamplingState } from './diagnostics'
+import { diagnosticReport, measureHost, readProcessDetails, readProcesses, traceRoute, type HostSamplingState, type ProcessSamplingState } from './diagnostics'
 
 const maxText = 1024 * 1024
 type ActiveForward = { info: Forward; server: Server; sockets: Set<Socket> }
@@ -21,14 +21,59 @@ type Session = {
   id: string; phase: 'opening' | 'ready' | 'closed'; stream?: ClientChannel; terminal?: IPty
   host?: Host; localShell?: LocalShell; abort: AbortController; trace?: Promise<DiagnosticSection[]>
   sampling: HostSamplingState; monitoring?: Promise<HostStats>
+  processSampling?: ProcessSamplingState; processList?: ReturnType<typeof readProcesses>
   cloud?: CloudSshSource
   clients: Client[]; forwarders: Map<string, ActiveForward>; sftp?: Promise<SFTPWrapper>
 }
 type TrustRequest = { host: Host; fingerprint: string; previous: string[]; algorithm?: string; cloud: boolean; signal: AbortSignal }
 export type CloudSshSource = { host: Host; secret: Secret; privateKey?: string; fingerprints: string[]; accountId?: string }
 
+class SshCredentialError extends Error {
+  constructor(readonly hostId: string, message: string) { super(message) }
+}
+
 export class Sessions {
   private readonly running = new Map<string, Session>()
+  private readonly retries = new Map<string, { session: string; local: string; remote: string; mode: 'upload' | 'download' | 'archive'; replace: boolean }>()
+
+  private rememberTransferFailure(id: string, session: string, local: string, remote: string, mode: 'upload' | 'download' | 'archive', replace = false) {
+    if (!this.running.has(session)) return
+    if (this.retries.size >= 100) {
+      const oldest = this.retries.keys().next().value
+      if (oldest) this.retries.delete(oldest)
+    }
+    this.retries.set(id, { session, local, remote, mode, replace })
+  }
+
+  canRetryTransfer(id: string) { return this.retries.has(id) }
+  forgetTransfer(id: string) { this.retries.delete(id) }
+
+  async retryTransfer(id: string, allowOverwrite: (name: string) => Promise<boolean>) {
+    const retry = this.retries.get(id)
+    if (!retry) throw new Error('原传输任务的会话已关闭，或该记录已失效。')
+    this.retries.delete(id)
+    const { session, local, remote, mode } = retry
+    let overwrite = false
+    if (mode === 'upload') {
+      try {
+        if (!(await stat(local)).isFile()) throw new Error('上传源文件已不可用。')
+        const folder = await this.directory(session, path.posix.dirname(remote))
+        const name = path.posix.basename(remote)
+        overwrite = folder.entries.some(entry => entry.name === name)
+        if (retry.replace && !overwrite) throw new Error('原来的覆盖目标已不存在。')
+        if (overwrite && !(await allowOverwrite(name))) {
+          this.retries.set(id, retry)
+          return false
+        }
+      } catch (error) {
+        if (this.running.has(session)) this.retries.set(id, retry)
+        throw error
+      }
+    }
+    if (mode === 'archive') await this.archive(session, remote, local)
+    else await this.transfer(session, local, remote, mode === 'upload', overwrite)
+    return true
+  }
 
   constructor(
     private readonly store: Store,
@@ -54,7 +99,8 @@ export class Sessions {
       session.phase = 'ready'
       this.publish({ id: session.id, kind: 'status', status: 'ready' })
     } catch (error) {
-      if (session.phase !== 'closed') this.finish(session, error instanceof Error ? error.message : '会话启动失败。')
+      if (session.phase !== 'closed') this.finish(session, error instanceof Error ? error.message : '会话启动失败。',
+        !cloud && error instanceof SshCredentialError && error.hostId === session.host?.id)
       throw error
     }
   }
@@ -107,7 +153,7 @@ export class Sessions {
       keepaliveInterval: 15000, keepaliveCountMax: 3,
     }
     if (host.auth === 'password') {
-      if (!secret.password) throw new Error('请输入该连接的 SSH 密码。')
+      if (!secret.password) throw new SshCredentialError(host.id, '请输入该连接的 SSH 密码。')
       config.password = secret.password
       config.tryKeyboard = true
     } else if (host.auth === 'agent') {
@@ -167,12 +213,22 @@ export class Sessions {
     return new Promise<Client>((resolve, reject) => {
       let connected = false
       client.on('ready', () => { connected = true; resolve(client) })
-      client.on('error', error => connected ? this.finish(session, error.message) : reject(new Error(verifyError || error.message)))
+      client.on('error', error => {
+        if (connected) this.finish(session, error.message)
+        else if (!verifyError && host.auth !== 'agent' && error.level === 'client-authentication') {
+          reject(new SshCredentialError(host.id, error.message))
+        } else reject(new Error(verifyError || error.message))
+      })
       client.on('close', () => {
         if (connected) this.finish(session)
         else reject(new Error(verifyError || 'SSH 连接已关闭。'))
       })
-      client.connect(config)
+      try { client.connect(config) }
+      catch (error) {
+        if (host.auth === 'key' && error instanceof Error && /^Cannot parse privateKey: .*passphrase/i.test(error.message)) {
+          reject(new SshCredentialError(host.id, '请核对 SSH 私钥口令。'))
+        } else reject(error)
+      }
     })
   }
 
@@ -203,17 +259,19 @@ export class Sessions {
     if (session.phase === 'closed') throw new Error('会话已关闭。')
   }
 
-  private finish(session: Session, error?: string) {
+  private finish(session: Session, error?: string, needsCredential = false) {
     if (session.phase === 'closed') return
     session.phase = 'closed'
     session.abort.abort()
     this.running.delete(session.id)
+    for (const [id, retry] of this.retries) if (retry.session === session.id) this.retries.delete(id)
     for (const forward of session.forwarders.values()) this.stopForward(forward)
     session.forwarders.clear()
     session.stream?.close()
     try { session.terminal?.kill() } catch { /* Already exited. */ }
     for (const client of [...session.clients].reverse()) client.destroy()
-    this.publish({ id: session.id, kind: 'status', status: error ? 'error' : 'closed', message: error })
+    this.publish({ id: session.id, kind: 'status', status: error ? 'error' : 'closed', message: error,
+      ...(needsCredential && { needsCredential: true }) })
   }
 
   private ssh(id: string) {
@@ -252,17 +310,19 @@ export class Sessions {
     return { path: directory, entries }
   }
 
-  async completePath(id: string, parent: string, prefix: string, cwd?: string) {
+  async completePath(id: string, parent: string, prefix: string, cwd?: string, showHidden = false, fullPath = false) {
     const session = this.running.get(id)
     if (!session || session.phase !== 'ready') return []
-    const visible = (name: string) => !/[\u0000-\u001f\u007f]/.test(name) && (!name.startsWith('.') || prefix.startsWith('.'))
+    const visible = (name: string) => !/[\u0000-\u001f\u007f]/.test(name) && (showHidden || !name.startsWith('.') || prefix.startsWith('.'))
     try {
       if (session.host) {
-        const remote = parent.startsWith('~/') ? parent.slice(2) : path.posix.resolve(cwd ?? '/', parent || '.')
-        const requested = parent.startsWith('~/') || cwd || parent.startsWith('/') ? remote : parent || '.'
-        const { entries } = await this.directory(id, requested)
+        const requested = parent.startsWith('~/') ? parent.slice(2) || '.' :
+          parent.startsWith('/') ? path.posix.resolve(parent) :
+          cwd?.startsWith('~') ? path.posix.join(cwd.slice(2), parent || '.') || '.' :
+          cwd ? path.posix.resolve(cwd, parent || '.') : parent || '.'
+        const { path: resolved, entries } = await this.directory(id, requested)
         return entries.filter(({ name }) => visible(name) && name.startsWith(prefix)).slice(0, 30)
-          .map(({ name, kind }) => ({ name, directory: kind === 'directory' }))
+          .map(({ name, kind }) => ({ name, directory: kind === 'directory', ...(fullPath && { path: path.posix.join(resolved, name) }) }))
       }
       if (!session.terminal || session.localShell === 'wsl' || session.localShell === 'git-bash') return []
       const windows = process.platform === 'win32'
@@ -274,7 +334,7 @@ export class Sessions {
       for await (const entry of directory) {
         const matches = windows ? entry.name.toLowerCase().startsWith(prefix.toLowerCase()) : entry.name.startsWith(prefix)
         if (!matches || !visible(entry.name)) continue
-        results.push({ name: entry.name, directory: entry.isDirectory() })
+        results.push({ name: entry.name, directory: entry.isDirectory(), ...(fullPath && { path: path.join(local, entry.name) }) })
         if (results.length >= 30 || session.abort.signal.aborted) break
       }
       return results
@@ -333,19 +393,80 @@ export class Sessions {
     await sftpVoid(done => sftp.writeFile(path.posix.join(parent, name), Buffer.alloc(0), { flag: 'wx', mode: 0o644 }, done))
   }
 
-  async chmod(id: string, remote: string, mode: number) {
+  async chmod(id: string, remote: string, mode: number, scope?: PermissionScope, mask = 0o7777) {
     const sftp = await this.sftp(id)
-    const entry = await sftpCall<import('ssh2').Stats>(done => sftp.lstat(remote, done))
+    const signal = this.ssh(id).session.abort.signal
+    const stat = (target: string) => sftpCall<import('ssh2').Stats>(done => sftp.lstat(target, done))
+    const entry = await stat(remote)
     if (entry.isSymbolicLink()) throw new Error('请选择符号链接指向的真实文件或目录。')
-    await sftpVoid(done => sftp.chmod(remote, mode, done))
+    const apply = async (target: string, meta: import('ssh2').Stats) => {
+      const current = Number.isInteger(meta.mode) ? meta.mode & 0o7777 : undefined
+      if (current === undefined && mask !== 0o7777) throw new Error('无法读取当前权限，不能保留其中的权限位。')
+      const next = ((current ?? 0) & ~mask) | (mode & mask)
+      if (next === current) return false
+      await sftpVoid(done => sftp.chmod(target, next, done))
+      return true
+    }
+    if (!scope) {
+      await apply(remote, entry)
+      return
+    }
+    const root = path.posix.normalize(remote).replace(/\/+$/, '') || '/'
+    if (!entry.isDirectory() || !root.startsWith('/') || root === '/') throw new Error('请选择根目录以外的远程文件夹。')
+
+    const targets: string[] = []
+    let visited = 1
+    const scan = async (target: string, directory: boolean, depth = 0) => {
+      signal.throwIfAborted()
+      if (depth > 64) throw new Error('目录超过递归权限设置支持的范围。')
+      if (directory) {
+        for (const { filename } of await listDirectory(sftp, target)) {
+          if (filename === '.' || filename === '..') continue
+          if (++visited > 5000) throw new Error('目录超过递归权限设置支持的范围。')
+          if (!filename || /[\/\0]/.test(filename)) throw new Error('远程目录包含无效文件名。')
+          const child = path.posix.join(target, filename)
+          const meta = await stat(child)
+          if (meta.isDirectory() || meta.isFile()) await scan(child, meta.isDirectory(), depth + 1)
+        }
+      }
+      if (scope === 'all' || (directory ? scope === 'directories' : scope === 'files')) targets.push(target)
+    }
+    await scan(root, true)
+    let changed = 0
+    for (const target of targets) {
+      try {
+        signal.throwIfAborted()
+        const meta = await stat(target)
+        if (meta.isSymbolicLink()) throw new Error('检测到符号链接。')
+        if (await apply(target, meta)) changed++
+      } catch {
+        throw new Error(`递归权限修改中断，已更新 ${changed} 项。请刷新后检查结果。`)
+      }
+    }
   }
 
-  async removeTree(id: string, remote: string) {
-    const target = path.posix.normalize(remote).replace(/\/+$/, '')
-    if (!target.startsWith('/') || target === '/') throw new Error('请选择可删除的远程文件夹。')
-    const { channel, exited } = await remoteCommand(this.ssh(id).client, `exec rm -rf -- ${shArg(target)}`)
-    channel.resume()
-    if (await exited !== 0) throw new Error('远程删除未完成。请刷新目录检查剩余文件。')
+  async removeTree(id: string, remote: string | string[]) {
+    const targets = [...new Set(Array.isArray(remote) ? remote : [remote])]
+    if (!targets.length || targets.some(target =>
+      !target.startsWith('/') || target.includes('\0') || target.split('/').some(part => part === '.' || part === '..') ||
+      path.posix.normalize(target) === '/')) throw new Error('请选择有效的远程文件或文件夹。')
+
+    const { client, session } = this.ssh(id)
+    const batches: string[][] = [[]]
+    let length = 0
+    for (const target of targets) {
+      const quoted = shArg(path.posix.normalize(target).replace(/\/+$/, ''))
+      const bytes = Buffer.byteLength(quoted) + 1
+      if (length + bytes > 64 * 1024 && length) { batches.push([]); length = 0 }
+      batches.at(-1)!.push(quoted)
+      length += bytes
+    }
+    for (const batch of batches) {
+      session.abort.signal.throwIfAborted()
+      const { channel, exited } = await remoteCommand(client, `exec rm -rf -- ${batch.join(' ')}`)
+      channel.resume()
+      if (await exited !== 0) throw new Error('远程删除未完成。请检查目标权限及剩余文件。')
+    }
   }
 
   async archive(id: string, remote: string, local: string) {
@@ -373,6 +494,7 @@ export class Sessions {
     } finally {
       channel?.close()
       await rm(temp, { force: true }).catch(() => {})
+      if (transfer.status === 'error') this.rememberTransferFailure(transfer.id, id, local, remote, 'archive')
       this.progress({ ...transfer })
     }
   }
@@ -382,15 +504,52 @@ export class Sessions {
     await sftpVoid(done => sftp.rename(path.posix.join(parent, oldName), path.posix.join(parent, newName), done))
   }
 
+  async moveFiles(id: string, sources: string[], destination: string) {
+    const sftp = await this.sftp(id)
+    const real = (target: string) => sftpCall<string>(done => sftp.realpath(target, done))
+    const folder = path.posix.normalize(await real(destination))
+    if (!(await sftpCall<import('ssh2').Stats>(done => sftp.stat(folder, done))).isDirectory()) throw new Error('移动目标必须是远程目录。')
+    const plan = new Map<string, string>()
+    const names = new Set<string>()
+    for (const source of sources) {
+      const normalized = path.posix.normalize(source).replace(/\/$/, '')
+      if (!normalized.startsWith('/') || normalized === '/') throw new Error('请选择远程目录内的项目。')
+      const name = path.posix.basename(normalized)
+      const from = path.posix.join(await real(path.posix.dirname(normalized)), name)
+      const to = path.posix.join(folder, name)
+      if (from === to || plan.has(from)) continue
+      if (folder === from || folder.startsWith(from + '/')) throw new Error('不能将目录移动到自身或子目录。')
+      if (names.has(name) || await remoteStat(sftp, to)) throw new Error(`目标目录已有同名项目：${name}`)
+      if (!await remoteStat(sftp, from)) throw new Error(`源项目已不存在：${name}`)
+      names.add(name)
+      plan.set(from, to)
+    }
+    let moved = 0
+    for (const [from, to] of plan) {
+      try { await sftpVoid(done => sftp.rename(from, to, done)); moved++ }
+      catch (failure) {
+        const detail = failure instanceof Error ? failure.message : String(failure)
+        throw new Error(`已移动 ${moved} 项，移动 ${path.posix.basename(from)} 时中断。${detail}`)
+      }
+    }
+    return moved
+  }
+
+  async stageRemoteFile(id: string, remote: string, local: string) {
+    const sftp = await this.sftp(id)
+    if (!(await remoteStat(sftp, remote))?.isFile()) throw new Error('只可将普通文件拖出到本机。')
+    await sftpVoid(done => sftp.fastGet(remote, local, {}, done))
+  }
+
   async removeFile(id: string, file: string, directory: boolean) {
     const sftp = await this.sftp(id)
     await sftpVoid(done => directory ? sftp.rmdir(file, done) : sftp.unlink(file, done))
   }
 
-  async transfer(id: string, local: string, remote: string, uploading: boolean) {
+  async transfer(id: string, local: string, remote: string, uploading: boolean, overwrite = false) {
     const sftp = await this.sftp(id)
     const transfer: Transfer = { id: randomUUID(), sessionId: id, direction: uploading ? 'upload' : 'download',
-      name: path.basename(local), status: 'running', bytes: 0, total: 0 }
+      name: uploading ? path.posix.basename(remote) : path.basename(local), status: 'running', bytes: 0, total: 0 }
     this.progress({ ...transfer })
     let last = 0
     const step = (bytes: number, _chunk: number, total: number) => {
@@ -400,12 +559,22 @@ export class Sessions {
     const temporary = local + '.shell-workbench-' + transfer.id
     try {
       if (uploading) {
-        const staging = path.posix.join(path.posix.dirname(remote), '.shell-workbench-' + transfer.id)
+        const previous = await remoteStat(sftp, remote)
+        if (overwrite && !previous?.isFile()) throw new Error('覆盖目标已不存在或不是普通文件。')
+        if (!overwrite && previous) throw new Error('目标已存在，请刷新后再试。')
+        if (previous && ![previous.uid, previous.gid, previous.mode].every(Number.isInteger)) {
+          throw new Error('远端未提供完整的原有权限信息，文件未被替换。')
+        }
+        const temporary = path.posix.join(path.posix.dirname(remote), '.shell-workbench-' + transfer.id)
+        const staging = previous ? path.posix.join(temporary, 'upload') : temporary
+        if (previous) await sftpVoid(done => sftp.mkdir(temporary, { mode: 0o700 }, done))
         try {
           await sftpVoid(done => sftp.fastPut(local, staging, { step }, done))
-          await sftpVoid(done => sftp.ext_openssh_rename(staging, remote, done))
+          if (previous) await replaceUploadedFile(sftp, staging, remote, previous)
+          else await sftpVoid(done => sftp.rename(staging, remote, done))
         } finally {
           await sftpVoid(done => sftp.unlink(staging, done)).catch(() => {})
+          if (previous) await sftpVoid(done => sftp.rmdir(temporary, done)).catch(() => {})
         }
       } else {
         await sftpVoid(done => sftp.fastGet(remote, temporary, { step }, done))
@@ -419,6 +588,7 @@ export class Sessions {
       throw error
     } finally {
       if (!uploading) await rm(temporary, { force: true }).catch(() => {})
+      if (transfer.status === 'error') this.rememberTransferFailure(transfer.id, id, local, remote, uploading ? 'upload' : 'download', overwrite)
       this.progress({ ...transfer })
     }
   }
@@ -454,7 +624,9 @@ export class Sessions {
 
   processes(id: string) {
     const { session, client } = this.ssh(id)
-    return readProcesses(client, session.abort.signal)
+    session.processSampling ??= {}
+    session.processList ??= readProcesses(client, session.abort.signal, session.processSampling).finally(() => { session.processList = undefined })
+    return session.processList
   }
 
   processDetails(id: string, pid: number, started?: string) {
@@ -522,6 +694,37 @@ export class Sessions {
 
 function sftpCall<T>(run: (done: (error: Error | null | undefined, result: T) => void) => void): Promise<T> {
   return new Promise((resolve, reject) => run((error, result) => error ? reject(error) : resolve(result)))
+}
+
+async function remoteStat(sftp: SFTPWrapper, target: string) {
+  try { return await sftpCall<import('ssh2').Stats>(done => sftp.lstat(target, done)) }
+  catch (error) {
+    if ((error as { code?: unknown }).code !== 2) throw error
+    return undefined
+  }
+}
+
+async function replaceUploadedFile(sftp: SFTPWrapper, staging: string, target: string, previous: import('ssh2').Stats) {
+  const mode = previous.mode & 0o7777
+  try {
+    const uploaded = await remoteStat(sftp, staging)
+    if (!uploaded?.isFile()) throw new Error('找不到待替换的上传文件。')
+    const changeOwner = uploaded.uid !== previous.uid || uploaded.gid !== previous.gid
+    if (changeOwner) await sftpVoid(done => sftp.chown(staging, previous.uid, previous.gid, done))
+    // Ownership changes may clear special permission bits on Linux.
+    if (changeOwner || (uploaded.mode & 0o7777) !== mode) await sftpVoid(done => sftp.chmod(staging, mode, done))
+    const preserved = await remoteStat(sftp, staging)
+    if (!preserved?.isFile() || preserved.uid !== previous.uid || preserved.gid !== previous.gid || (preserved.mode & 0o7777) !== mode) {
+      throw new Error('远端返回的文件属性不一致。')
+    }
+  } catch (error) {
+    throw new Error('无法保留原文件的权限、属主和属组，文件未被替换。', { cause: error })
+  }
+
+  const latest = await remoteStat(sftp, target)
+  if (!latest?.isFile() || latest.uid !== previous.uid || latest.gid !== previous.gid || latest.mode !== previous.mode ||
+    latest.size !== previous.size || latest.mtime !== previous.mtime) throw new Error('目标在上传期间已变化，文件未被替换。')
+  await sftpVoid(done => sftp.ext_openssh_rename(staging, target, done))
 }
 
 function sftpVoid(run: (done: (error?: Error | null) => void) => void): Promise<void> {

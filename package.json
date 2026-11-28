@@ -1,9 +1,10 @@
 {
-  "name": "shell-workbench",
-  "productName": "Shell Workbench",
-  "version": "0.3.5",
+  "name": "ezshell",
+  "productName": "EzShell",
+  "version": "0.5.0",
   "description": "Local-first desktop workbench for SSH, terminal sessions and SFTP.",
-  "author": "Shell Workbench contributors",
+  "author": "EzShell contributors",
+  "repository": "github:xuanranran/EzShell",
   "private": true,
   "main": "dist/main/index.js",
   "scripts": {
@@ -11,9 +12,11 @@
     "build": "tsc -p tsconfig.main.json && vite build",
     "start": "npm run build && electron .",
     "test": "node --import tsx --test test/*.test.ts",
-    "package:win": "npm run build && electron-builder --win --x64 --publish never"
+    "package:win": "npm run build && electron-builder --win --publish never",
+    "package:mac": "npm run build && electron-builder --mac --publish never"
   },
   "dependencies": {
+    "@codemirror/commands": "^6.11.2",
     "@codemirror/lang-css": "^6.3.1",
     "@codemirror/lang-html": "^6.4.12",
     "@codemirror/lang-javascript": "^6.2.5",
@@ -24,6 +27,7 @@
     "@codemirror/lang-yaml": "^6.1.3",
     "@codemirror/language": "^6.13.1",
     "@codemirror/legacy-modes": "^6.5.5",
+    "@codemirror/search": "^6.7.3",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.2",
     "@lezer/highlight": "^1.2.5",
@@ -31,6 +35,7 @@
     "@xterm/addon-search": "^0.16.0",
     "@xterm/xterm": "^6.0.0",
     "codemirror": "^6.0.2",
+    "ip2region.js": "3.1.8",
     "lucide-react": "^0.577.0",
     "node-pty": "^1.1.0",
     "react": "^19.2.0",
@@ -38,6 +43,7 @@
     "socket.io-client": "^4.8.4",
     "socks": "^2.8.11",
     "ssh2": "^1.17.0",
+    "tweetnacl": "1.0.3",
     "yauzl": "^3.4.0",
     "zod": "^4.3.0"
   },
@@ -65,14 +71,30 @@
     ],
     "win": {
       "target": [
-        "nsis"
+        "nsis",
+        "portable"
       ],
-      "signAndEditExecutable": false
+      "icon": "src/renderer/assets/ezshell.png",
+      "signExecutable": false
+    },
+    "mac": {
+      "target": "dmg",
+      "icon": "src/renderer/assets/ezshell.png",
+      "artifactName": "EzShell-${version}-macos-${arch}.${ext}",
+      "category": "public.app-category.developer-tools",
+      "minimumSystemVersion": "13.0",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "notarize": false
     },
     "nsis": {
+      "artifactName": "EzShell-${version}-windows-${arch}-setup.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "packElevateHelper": false
+    },
+    "portable": {
+      "artifactName": "EzShell-${version}-windows-${arch}-portable.${ext}"
     },
     "asarUnpack": [
       "node_modules/node-pty/**/*"
@@ -81,6 +103,14 @@
       {
         "to": "NerdFonts-LICENSE.txt",
         "from": "src/renderer/assets/NerdFonts-LICENSE.txt"
+      },
+      {
+        "to": "Inter-OFL.txt",
+        "from": "src/renderer/assets/Inter-OFL.txt"
+      },
+      {
+        "to": "ip2region",
+        "from": "resources/ip2region"
       }
     ],
     "npmRebuild": false

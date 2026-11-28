@@ -1,0 +1,7 @@
+Offline IPv4 and IPv6 databases from the ip2region project.
+Source revision: https://github.com/lionsoul2014/ip2region/tree/f1781b7f9b7a17c96246433d83804404f0a22120/data
+License: see LICENSE.md.
+
+SHA-256:
+ip2region_v4.xdb a29fb3e8b204dfdf45b9bc082e12845b5eaac18cd467849d2888baa9fde383c8
+ip2region_v6.xdb 1f0be1ffbbc3e4eeef10f354e01355f22f57ec649a496a17fd602539f3d384c1

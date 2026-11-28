@@ -1,0 +1,175 @@
+name: Build and release EzShell
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Prepare draft release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Create a draft for verified packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          test "$GITHUB_REF_NAME" = "v$version"
+          if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null); then
+            test "$draft" = true
+            exit 0
+          fi
+          cat > "$RUNNER_TEMP/ezshell-release-notes.md" <<'EOF'
+          EzShell 是原 Shell Workbench 的新名称。
+
+          - Windows 提供 x64 和 ARM64 安装版（`setup`）与便携版（`portable`）。便携数据保存在可执行文件旁的 `EzShell Data`。
+          - macOS 13 或更新版本可使用 DMG。Intel 芯片 Mac 下载 `x64`，Apple 芯片 Mac 下载 `arm64`。
+          - macOS 包使用临时签名，未通过 Apple 公证。
+          - Termius 个人 Vault 同步使用 EzShell 自带的登录和加密实现，各平台均可独立运行。
+          EOF
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "EzShell $version" --notes-file "$RUNNER_TEMP/ezshell-release-notes.md"
+
+  package:
+    name: ${{ matrix.platform }} ${{ matrix.arch }}
+    needs: prepare
+    if: ${{ !cancelled() && (needs.prepare.result == 'success' || needs.prepare.result == 'skipped') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows
+            arch: x64
+            runner: windows-2025
+            task: win
+            extension: exe
+          - platform: windows
+            arch: arm64
+            runner: windows-2025
+            task: win
+            extension: exe
+          - platform: macos
+            arch: x64
+            runner: macos-15-intel
+            task: mac
+            extension: dmg
+          - platform: macos
+            arch: arm64
+            runner: macos-15
+            task: mac
+            extension: dmg
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run package:${{ matrix.task }} -- --${{ matrix.arch }}
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Verify Windows package architecture and editions
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $app = Get-ChildItem release -Recurse -File -Filter EzShell.exe | Select-Object -First 1
+          $bytes = [IO.File]::ReadAllBytes($app.FullName)
+          $header = [BitConverter]::ToInt32($bytes, 0x3c)
+          $actual = [BitConverter]::ToUInt16($bytes, $header + 4)
+          $expected = if ('${{ matrix.arch }}' -eq 'arm64') { 0xaa64 } else { 0x8664 }
+          if ($actual -ne $expected) { throw "Unexpected PE machine $actual" }
+          $version = node -p "require('./package.json').version"
+          foreach ($edition in 'setup', 'portable') {
+            $file = "release/EzShell-$version-windows-${{ matrix.arch }}-$edition.exe"
+            if (!(Test-Path -LiteralPath $file)) { throw "Missing $file" }
+          }
+      - name: Verify macOS package and native PTY
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          bundle=$(find release -maxdepth 2 -type d -name EzShell.app -print -quit)
+          test -n "$bundle"
+          codesign --verify --deep --strict "$bundle"
+          platform_dir="$PWD/$bundle/Contents/Resources/app.asar.unpacked/node_modules/node-pty"
+          ELECTRON_RUN_AS_NODE=1 "$bundle/Contents/MacOS/EzShell" -e '
+            const assert = require("node:assert/strict")
+            const { spawn } = require(process.argv[1])
+            assert.equal(process.arch, process.argv[2])
+            const child = spawn("/bin/sh", ["-c", "printf ezshell-pty"], { cols: 80, rows: 24 })
+            const timeout = setTimeout(() => { child.kill(); process.exit(1) }, 10000)
+            let output = ""
+            child.onData(data => { output += data })
+            child.onExit(({ exitCode }) => {
+              assert.equal(exitCode, 0)
+              assert.match(output, /ezshell-pty/)
+              clearTimeout(timeout)
+            })
+          ' "$platform_dir" '${{ matrix.arch }}'
+      - name: Upload verified packages to the draft
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          base="release/EzShell-$version-${{ matrix.platform }}-${{ matrix.arch }}"
+          if [[ '${{ matrix.platform }}' == windows ]]; then
+            assets=("$base-setup.exe" "$base-portable.exe")
+          else
+            assets=("$base.dmg")
+          fi
+          for file in "${assets[@]}"; do test -s "$file"; done
+          gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+      - uses: actions/upload-artifact@v7
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        with:
+          name: ezshell-${{ matrix.platform }}-${{ matrix.arch }}
+          path: release/EzShell-*-${{ matrix.platform }}-${{ matrix.arch }}*.${{ matrix.extension }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  publish:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Publish the six verified packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          test "$GITHUB_REF_NAME" = "v$version"
+          assets=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')
+          for arch in x64 arm64; do
+            grep -Fxq "EzShell-$version-windows-$arch-setup.exe" <<< "$assets"
+            grep -Fxq "EzShell-$version-windows-$arch-portable.exe" <<< "$assets"
+            grep -Fxq "EzShell-$version-macos-$arch.dmg" <<< "$assets"
+          done
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest

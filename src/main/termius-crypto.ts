@@ -1,55 +1,55 @@
-import { createCipheriv, createDecipheriv, createHash, createHmac, pbkdf2Sync, randomBytes, timingSafeEqual } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { argon2, createCipheriv, createDecipheriv, createHmac, pbkdf2Sync, randomBytes, timingSafeEqual } from 'node:crypto'
+import nacl from 'tweetnacl'
 
-type Cryptor = { encrypt(input: Buffer): Buffer | null; decrypt(input: Buffer): Buffer | null }
+export type Cryptor = { encrypt(input: Buffer): Buffer; decrypt(input: Buffer): Buffer | null; close(): void }
 type KeyPair = { publicKey: Buffer; privateKey: Buffer }
-type SrpSession = {
-  configure(options: { identifier: string; password: string; salt: Buffer; version: number }): boolean
-  generateVerifier(): string
-  agreeServerPublicValue(publicData: string): boolean
-  getPublicValue(): string
-  generateProof(): string
-  validateServerProof(proof: string): boolean
-  getSaltedSecretKey(salt: Buffer): Buffer | null
-}
-export type TermiusLibrary = {
-  srp: { ClientSession: new () => SrpSession }
-  crypto: {
-    init(): void
-    utils: { generateKeyPair(): KeyPair; generateEncryptionKey(): Buffer }
-    systems: {
-      FromEncryptionKey(key: Buffer): Cryptor
-      FromKeyPair(pair: KeyPair): Cryptor
-      FromPassword(password: Buffer, salt: Buffer): Cryptor
-    }
+
+export function termiusSecretBox(key: Uint8Array, mode: 1 | 2 = 1): Cryptor {
+  if (key.length !== nacl.secretbox.keyLength) throw new Error('Termius 密钥长度无效。')
+  const secret = Uint8Array.from(key)
+  const header = Buffer.from([4, mode])
+  const start = header.length + nacl.secretbox.nonceLength
+  let closed = false
+  return {
+    encrypt(input) {
+      if (closed) throw new Error('Termius 加密会话已关闭。')
+      const nonce = randomBytes(nacl.secretbox.nonceLength)
+      return Buffer.concat([header, nonce, nacl.secretbox(input, nonce, secret)])
+    },
+    decrypt(input) {
+      if (closed || input.length < start + nacl.secretbox.overheadLength || input[0] !== 4 || input[1] !== mode) return null
+      const result = nacl.secretbox.open(input.subarray(start), input.subarray(header.length, start), secret)
+      return result && Buffer.from(result)
+    },
+    close: () => { closed = true; secret.fill(0) },
   }
-}
-let cached: TermiusLibrary | undefined
-const supportedFiles = {
-  'termius.node': '203714d97b6b2a0d130529bfd5cc0aafed807291c7d38c374c1c289e0ffa3820',
-  'libssh2.dll': '84cd58330ba5ba58026e101dab2b92b7d0bfede0dc40d98c36e75e5ebb67ae51',
 }
 
-export function termiusLibrary(): TermiusLibrary {
-  if (cached) return cached
-  if (process.platform !== 'win32' || process.arch !== 'x64' || !process.env.LOCALAPPDATA) {
-    throw new Error('Termius 同步需要本机安装 Windows x64 版 Termius。')
-  }
-  const directory = join(process.env.LOCALAPPDATA, 'Programs', 'Termius', 'resources', 'app.asar.unpacked',
-    'node_modules', '@termius', 'libtermius', 'win-x64')
+export function termiusKeyPair(): KeyPair {
+  const { publicKey, secretKey } = nacl.box.keyPair()
+  const privateKey = Buffer.from(secretKey)
+  secretKey.fill(0)
+  return { publicKey: Buffer.from(publicKey), privateKey }
+}
+
+export function termiusKeyPairBox({ publicKey, privateKey }: KeyPair): Cryptor {
+  const shared = nacl.box.before(publicKey, privateKey)
+  try { return termiusSecretBox(shared, 2) } finally { shared.fill(0) }
+}
+
+export async function deriveTermiusKey(input: Buffer, salt: Buffer): Promise<Buffer> {
   try {
-    for (const [name, expected] of Object.entries(supportedFiles)) {
-      const digest = createHash('sha256').update(readFileSync(join(directory, name))).digest('hex')
-      if (digest !== expected) throw new Error('Unexpected native module version')
-    }
-    const library = require(join(directory, 'termius.node')) as TermiusLibrary
-    library.crypto.init()
-    cached = library
-    return library
-  } catch {
-    throw new Error('无法加载兼容的 Termius 加密模块。此版本适配本机安装的 Termius 10.4.1 Windows x64。')
-  }
+    if (salt.length !== 16) throw new Error('Termius 密钥盐值长度无效。')
+    return await new Promise<Buffer>((resolve, reject) => {
+      argon2('argon2id', { message: input, nonce: salt, parallelism: 1, tagLength: 32, memory: 65536, passes: 2 },
+        (error, result) => error ? reject(error) : resolve(result))
+    })
+  } finally { input.fill(0) }
+}
+
+export async function termiusPasswordBox(password: Buffer, salt: Buffer): Promise<Cryptor> {
+  const key = await deriveTermiusKey(password, salt)
+  try { return termiusSecretBox(key) } finally { key.fill(0) }
 }
 
 export function decryptTermius(system: Cryptor, encoded: string): Buffer {
@@ -63,9 +63,7 @@ export function encryptTermius(system: Cryptor, text: string) {
 }
 
 export function sealTermius(system: Cryptor, message: Buffer) {
-  const result = system.encrypt(message)
-  if (!result) throw new Error('无法加密 Termius Vault 数据。')
-  return result.toString('base64')
+  return system.encrypt(message).toString('base64')
 }
 
 export function legacyTermius(password: string, salt: Buffer, hmacSalt: Buffer) {

@@ -1,17 +1,29 @@
-# Shell Workbench
+# EzShell
 
-面向 Windows 的本地优先 SSH 工作台。Electron 主进程管理 Windows PTY、SSH 和 SFTP，React 界面通过受限的 IPC 调用本地服务，终端使用 xterm.js 和 Nerd Font 字形回退。
+适用于 Windows 和 macOS 的本地优先 SSH 工作台。支持本地终端、SSH、SFTP 和路由追踪。
+
+## 下载
+
+在 [GitHub Releases](https://github.com/xuanranran/EzShell/releases) 下载适合电脑的版本。
+
+| 平台 | 文件 |
+| --- | --- |
+| Windows x64 或 ARM64 | `setup.exe` 安装版，`portable.exe` 便携版 |
+| Intel 芯片 Mac | `macos-x64.dmg` |
+| Apple 芯片 Mac | `macos-arm64.dmg` |
+
+Windows 便携版把工作区及设置保存到程序旁的 `EzShell Data`。加密凭据由系统密钥保护，换电脑后需要重新录入。macOS 需要 13 或更新版本，DMG 内的应用使用临时签名，未通过 Apple 公证。
 
 ## 当前功能
 
-- SSH 连接分组与搜索，多标签会话，本地 PowerShell 终端
+- SSH 连接分组与搜索，多标签会话，本地 PowerShell、Bash 或 Zsh 终端
 - 密码、SSH 私钥、SSH Agent 认证，SSH 主机密钥指纹固定，一层 SSH 跳板机
 - SFTP 列表、目录浏览、上传和下载、创建目录、重命名、删除及小型 UTF-8 文本编辑
 - 命令输入栏、快捷命令、命令历史、终端搜索和独立配色
 - 绑定到本机回环地址的 SSH 端口转发，以及按需查看 Linux 主机指标
 - 本地连接目录导入和 Workbench 工作区备份
 
-本地功能在打开应用后即可使用。Windows 凭据通过 Electron 的系统密钥库加密，备份包含主机资料和命令资料，凭据需在目标设备重新设置。命令历史记录手动从工作台命令栏发送的内容。
+本地功能在打开应用后即可使用。凭据通过 Electron 的系统密钥库加密。备份包含主机和命令资料。命令历史记录终端及命令栏提交的指令。
 
 ## 从 FinalShell 迁移
 
@@ -21,9 +33,9 @@
 
 ## Termius 个人 Vault
 
-右上角或连接管理中的 Termius 入口使用独立账号登录。必要时在官方客户端或邮件中批准 Workbench 设备，再回到原窗口重试。服务端确认没有密钥和现有加密记录时，可点「初始化个人 Vault」。个人 Vault 中的连接、软件 SSH 密钥及主机公钥可与本地工作区双向复制。新建连接和确认后的删除提交到当前云端账号。工作台在线时每 5 秒尝试读取远端增量。
+在设置的「云端账号」里登录 Termius。需要验证时，在邮件或官方客户端批准 EzShell 设备。服务端确认没有密钥和现有加密记录时，可点「初始化个人 Vault」。个人 Vault 中的连接、软件 SSH 密钥及主机公钥可与本地工作区双向复制。新建连接和确认后的删除提交到当前云端账号。工作台在线时每 5 秒尝试读取远端增量。
 
-此为兼容性预览，需要本机安装 Termius 10.4.1 Windows x64。Workbench 使用已安装且校验通过的原生加密组件，安装包不包含 Termius 文件。账号密码和登录令牌不写入磁盘。共享 Vault、硬件密钥和连接代理链暂未覆盖。已验证 SRP 底层交换、登录端点连接及模拟 Vault 读写，实际账户完整登录和云端写回仍需测试。
+EzShell 自带 Termius 登录和个人 Vault 加解密实现，Windows 和 macOS 均无需安装 Termius。会话由系统密钥加密保存。共享 Vault、硬件密钥和连接代理链暂未覆盖。已通过兼容性验证和模拟 Vault 读写。
 
 ## 终端与连接工具
 
@@ -38,14 +50,16 @@
 
 ## 开发与构建
 
-需要 Node.js 24 和 npm。已配置 Windows x64 的 GitHub Actions 构建，执行类型检查和测试，再上传 NSIS 安装程序到该次运行的 Artifacts。
+需要 Node.js 24 和 npm。GitHub Actions 编译四个平台目标并校验打包结果，推送与 `package.json` 一致的 `v` 标签后发布到 Releases。
 
 ```powershell
 npm ci
 npm run start
 npm run typecheck
-npm test
-npm run package:win
+npm run package:win -- --x64
+npm run package:win -- --arm64
+npm run package:mac -- --x64
+npm run package:mac -- --arm64
 ```
 
 SFTP 文本保存及覆盖上传使用 OpenSSH 的原子重命名扩展。目录跟随使用终端的 OSC 7 工作目录通知。

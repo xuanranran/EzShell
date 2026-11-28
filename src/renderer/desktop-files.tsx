@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowDownToLine, ArrowUp, Folder, FolderOpen, HardDrive, RefreshCw } from 'lucide-react'
+import { ArrowDownToLine, ArrowUp, ChevronDown, Ellipsis, Folder, FolderOpen, HardDrive, RefreshCw } from 'lucide-react'
 import type { DiagnosticSection, LocalDirectory, LocalPlace, Transfer } from '../shared/api'
 import { Modal } from './app'
 import { cleanError } from './terminal'
-import { SystemFileIcon } from './system-file-icon'
+import { fileTypeName, SystemFileIcon, useFileTypeLabels } from './system-file-icon'
+import { RouteTraceResults } from './route-trace'
 
 const api = () => window.workbench
 const recentKey = 'local-file-location'
@@ -21,6 +22,8 @@ export function LocalFiles({ mode, initial, onClose, onChoose }: {
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
+  const [sort, setSort] = useState<{ field: 'name' | 'size' | 'kind' | 'modified'; descending: boolean }>({ field: 'name', descending: false })
+  const labels = useFileTypeLabels(folder?.entries)
   const request = useRef(0)
 
   async function open(target: string) {
@@ -58,7 +61,14 @@ export function LocalFiles({ mode, initial, onClose, onChoose }: {
   }
   const title = { browse: '本地文件管理器', upload: '选择上传文件', folder: '选择下载文件夹' }[mode]
   const matches = folder?.entries.filter(entry => (mode !== 'folder' || entry.kind === 'directory') &&
-    entry.name.toLowerCase().includes(query.trim().toLowerCase())) ?? []
+    entry.name.toLowerCase().includes(query.trim().toLowerCase()))?.sort((left, right) => {
+    const directoriesFirst = Number(right.kind === 'directory') - Number(left.kind === 'directory')
+    if (directoriesFirst) return directoriesFirst
+    const value = (entry: typeof left) => sort.field === 'kind' ? fileTypeName(entry, labels) : entry[sort.field]
+    const a = value(left), b = value(right)
+    const order = typeof a === 'number' && typeof b === 'number' ? a - b : String(a).localeCompare(String(b), 'zh-CN', { numeric: true })
+    return order * (sort.descending ? -1 : 1) || left.name.localeCompare(right.name, 'zh-CN', { numeric: true })
+  }) ?? []
   return <Modal wide className="desktop-file-dialog" title={title} onClose={() => { if (!sending) onClose() }}>
     <form className="desktop-file-toolbar" onSubmit={event => { event.preventDefault(); if (typed.trim()) void open(typed) }}>
       <button type="button" className="icon-button" title="上级目录" disabled={!folder?.parent || busy || sending}
@@ -75,7 +85,11 @@ export function LocalFiles({ mode, initial, onClose, onChoose }: {
           disabled={sending} onClick={() => { setQuery(''); void open(place.path) }}><HardDrive size={15} />{place.label}</button>)}
       </nav>
       <div className="desktop-file-list">
-        <div className="desktop-file-row desktop-file-head"><span>文件名</span><span>大小</span><span>类型</span><span>修改时间</span></div>
+        <div className="desktop-file-row desktop-file-head">
+          {([['name', '文件名'], ['size', '大小'], ['kind', '类型'], ['modified', '修改时间']] as const).map(([field, title]) =>
+            <button key={field} type="button" onClick={() => setSort({ field, descending: sort.field === field && !sort.descending })}>
+              {title}{sort.field === field ? sort.descending ? ' ↓' : ' ↑' : ''}</button>)}
+        </div>
         {matches.map(entry => {
           const directory = entry.kind === 'directory'
           const active = selected.includes(entry.path)
@@ -91,7 +105,7 @@ export function LocalFiles({ mode, initial, onClose, onChoose }: {
             }}
             onDoubleClick={openItem} onKeyDown={event => { if (event.key === 'Enter' && (directory || mode === 'browse')) { event.preventDefault(); openItem() } }}>
             <span className="desktop-file-name"><SystemFileIcon name={entry.name} kind={entry.kind} /><span title={entry.name}>{entry.name}</span></span>
-            <span>{directory ? '—' : sizeLabel(entry.size)}</span><span>{directory ? '文件夹' : entry.kind === 'link' ? '链接' : '文件'}</span>
+            <span>{directory ? '—' : sizeLabel(entry.size)}</span><span title={fileTypeName(entry, labels)}>{fileTypeName(entry, labels)}</span>
             <span>{entry.modified ? new Date(entry.modified).toLocaleString('zh-CN', { hour12: false }) : '—'}</span>
           </button>
         })}
@@ -116,57 +130,139 @@ export function TraceDialog({ host, onClose }: { host: string; onClose(): void }
     void api().traceHost(host).then(value => { if (active) setReport(value) }, error => { if (active) setError(cleanError(error)) })
     return () => { active = false }
   }, [host])
-  return <Modal title={`路由追踪 · ${host}`} wide onClose={onClose}>
-    {error ? <p className="field-error" role="alert">{error}</p> : !report && <p role="status">正在从本机追踪路由…</p>}
-    {report?.map(section => <div className="diagnostic-section trace-grid" key={section.title}>
-      {section.columns ? <table><thead><tr>{section.columns.map(column => <th key={column}>{column}</th>)}</tr></thead>
-        <tbody>{section.rows?.map((row, index) => <tr key={index}>{row.map((cell, col) => <td key={col}>{cell}</td>)}</tr>)}</tbody></table>
-        : <p>{section.text}</p>}
-    </div>)}
+  return <Modal title={`路由追踪 · ${host}`} className="trace-dialog" wide onClose={onClose}>
+    <RouteTraceResults key={host} host={host} report={report} error={error}
+      status={report ? undefined : '正在从本机追踪路由…'} />
   </Modal>
 }
 
-export function TransferTools({ address, sessionId, folder, transfers, onFolder, onTrace, onDiagnostic, onProxy, onProblem }: {
-  address?: string; sessionId?: string; folder: string; transfers: Transfer[];
-  onFolder(): void; onTrace(host: string): void; onDiagnostic(kind: 'processes' | 'network'): void;
-  onProxy(): void; onProblem(error: unknown): void
-}) {
-  const [host, setHost] = useState(address ?? '')
-  const [speed, setSpeed] = useState('')
-  const [testing, setTesting] = useState(false)
-  useEffect(() => { setHost(address ?? '') }, [address])
+export function SpeedTestDialog({ sessionId, address, onClose }: { sessionId: string; address: string; onClose(): void }) {
+  const [status, setStatus] = useState<'idle' | 'running' | 'done' | 'error'>('idle')
+  const [result, setResult] = useState<{ bytes: number; milliseconds: number }>()
+  const [error, setError] = useState('')
   async function measure() {
-    if (!sessionId || testing) return
-    setTesting(true); setSpeed('')
+    if (status === 'running') return
+    setStatus('running'); setError(''); setResult(undefined)
     try {
-      const result = await api().measureDownload(sessionId)
-      setSpeed(`${sizeLabel(result.bytes / (result.milliseconds / 1000))}/s · SSH 下载`)
+      setResult(await api().measureDownload(sessionId)); setStatus('done')
+    } catch (problem) { setError(cleanError(problem)); setStatus('error') }
+  }
+  return <Modal title="SSH 下载测速" onClose={onClose}>
+    <p className="mono">{address}</p>
+    {status === 'running' && <progress aria-label="SSH 下载测速进行中" />}
+    {result && <p role="status"><strong>{sizeLabel(result.bytes * 1000 / result.milliseconds)}/s</strong>
+      {' · '}{sizeLabel(result.bytes)}{' · '}{Math.round(result.milliseconds)}ms</p>}
+    {error && <p className="field-error" role="alert">{error}</p>}
+    <div className="dialog-actions"><button className="muted-button" onClick={onClose}>关闭</button>
+      <button className="accent-button" disabled={status === 'running'} onClick={() => void measure()}>
+        {status === 'running' ? '测速中…' : status === 'idle' ? '开始测速' : '重新测速'}</button></div>
+  </Modal>
+}
+
+export type ToolboxTarget = { id: string; name: string; address: string; sessionId?: string; hostId?: string }
+const downloadHistoryKey = 'workbench-download-folders'
+
+export function TransferTools({ targets, activeSessionId, folder, transfers, onFolder, onSetFolder, onTrace, onDiagnostic,
+  onSpeedTest, onProxy, onProblem, onRemove }: {
+  targets: ToolboxTarget[]; activeSessionId?: string; folder: string; transfers: Transfer[];
+  onFolder(): void; onSetFolder(path: string | null): Promise<void>; onTrace(host: string): void;
+  onDiagnostic(kind: 'processes' | 'network', sessionId: string): void;
+  onSpeedTest(sessionId: string, address: string): void; onProxy(hostId?: string): void;
+  onProblem(error: unknown): void; onRemove(id?: string): void
+}) {
+  const current = targets.find(target => target.sessionId && target.sessionId === activeSessionId)
+  const defaultId = current?.id ?? targets[0]?.id ?? ''
+  const defaultAddress = current?.address ?? targets[0]?.address ?? ''
+  const [selected, setSelected] = useState(defaultId)
+  const [host, setHost] = useState(defaultAddress)
+  const [downloadHistory, setDownloadHistory] = useState<string[]>(() => {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem(downloadHistoryKey) ?? '[]')
+      return Array.isArray(saved) ? saved.filter((item): item is string => typeof item === 'string').slice(0, 8) : []
+    } catch { return [] }
+  })
+  useEffect(() => { setSelected(defaultId); setHost(defaultAddress) }, [defaultId, defaultAddress])
+  useEffect(() => {
+    if (folder) setDownloadHistory(items => [folder, ...items.filter(item => item !== folder)].slice(0, 8))
+  }, [folder])
+  useEffect(() => { localStorage.setItem(downloadHistoryKey, JSON.stringify(downloadHistory)) }, [downloadHistory])
+  const typed = host.trim()
+  const matching = targets.filter(target => target.address.toLowerCase() === typed.toLowerCase())
+  const connected = matching.filter(target => target.sessionId)
+  const picked = matching.find(target => target.id === selected)
+  const target = picked ?? (connected.length === 1 ? connected[0] : matching.length === 1 ? matching[0] : undefined)
+  const sessionId = target?.sessionId
+  const trace = () => { if (typed) onTrace(typed) }
+
+  async function transferActions(transfer?: Transfer) {
+    try {
+      const action = await api().transferMenu(transfer?.id)
+      if (action === 'clear') onRemove()
+      else if (transfer) {
+        if (action === 'remove') onRemove(transfer.id)
+        else if (action === 'retry' && await api().retryTransfer(transfer.id)) onRemove(transfer.id)
+        else if (action === 'open' || action === 'reveal') await api().openTransfer(transfer.id, action === 'reveal')
+      }
     } catch (error) { onProblem(error) }
-    finally { setTesting(false) }
   }
   return <section className="transfer-tools" aria-label="诊断与传输">
-    <form className="toolbox-line" onSubmit={event => { event.preventDefault(); if (host.trim()) onTrace(host.trim()) }}>
-      <input aria-label="路由目标" placeholder="主机名或 IP" value={host} onChange={event => setHost(event.target.value)} />
-      <button className="muted-button" type="submit" disabled={!host.trim()}>路由追踪</button>
+    <form className="toolbox-line" onSubmit={event => { event.preventDefault(); trace() }}>
+      <div className="toolbox-target">
+        <input aria-label="路由目标" placeholder="主机名或 IP" value={host} onChange={event => { setSelected(''); setHost(event.target.value) }} />
+        <ChevronDown size={14} aria-hidden="true" />
+        <select aria-label="选择目标设备" value={picked?.id ?? ''} disabled={!targets.length} onChange={event => {
+          const next = targets.find(item => item.id === event.target.value)
+          if (next) { setSelected(next.id); setHost(next.address) }
+        }}>
+          <option value="" disabled>选择目标设备</option>
+          {targets.map(item => <option key={item.id} value={item.id}>
+            {item.name} · {item.address}{item.sessionId ? ' · 已连接' : ''}</option>)}
+        </select>
+      </div>
+      <button className="muted-button" type="submit" disabled={!typed}>路由追踪</button>
     </form>
     <div className="toolbox-actions">
-      <button className="muted-button" disabled={!sessionId} onClick={() => onDiagnostic('processes')}>进程管理</button>
-      <button className="muted-button" disabled={!sessionId} onClick={() => onDiagnostic('network')}>网络监控</button>
-      <button className="muted-button" disabled={!sessionId || testing} onClick={() => void measure()}>{testing ? '测速中…' : 'SSH 下载测速'}</button>
-      <button className="muted-button" onClick={onProxy}>代理设置</button>
+      <button className="muted-button" disabled={!typed} onClick={trace}>路由追踪</button>
+      <button className="muted-button" disabled={!sessionId} onClick={() => sessionId && onDiagnostic('processes', sessionId)}>进程管理</button>
+      <button className="muted-button" disabled={!sessionId} onClick={() => sessionId && onDiagnostic('network', sessionId)}>网络监控</button>
+      <button className="muted-button" disabled={!sessionId} onClick={() => sessionId && onSpeedTest(sessionId, typed)}>速度测试</button>
+      <button className="muted-button" onClick={() => onProxy(target?.hostId)}>自定义代理</button>
     </div>
-    {speed && <p role="status">{speed}</p>}
-    <div className="toolbox-download"><ArrowDownToLine size={15} /><span className="mono" title={folder}>{folder || '读取下载位置…'}</span>
-      <button className="text-button" onClick={onFolder}>更改</button>
+    <div className="toolbox-download">
+      <label htmlFor="toolbox-download-history"><ArrowDownToLine size={15} /> 下载</label>
+      <select id="toolbox-download-history" value={folder ? 'current' : ''} title={folder} onChange={event => {
+        const previous = downloadHistory[Number(event.target.value)]
+        if (event.target.value === 'default' || previous) void onSetFolder(previous ?? null).catch(onProblem)
+      }}>
+        {folder ? <option value="current">{folder}</option> : <option value="" disabled>读取下载位置…</option>}
+        {downloadHistory.map((path, index) => path !== folder && <option key={path} value={index}>{path}</option>)}
+        <option value="default">恢复默认下载目录</option>
+      </select>
+      <button className="icon-button" title="更改下载文件夹" aria-label="更改下载文件夹" onClick={onFolder}><Folder size={15} /></button>
       <button className="icon-button" title="打开下载文件夹" disabled={!folder} onClick={() => void api().revealLocal(folder).catch(onProblem)}><FolderOpen size={16} /></button>
     </div>
-    <div className="toolbox-transfers" aria-label="传输记录">
-      {transfers.map(transfer => <div className="toolbox-transfer" key={transfer.id}>
+    <div className="toolbox-transfers" aria-label="传输记录" onContextMenu={event => {
+      event.preventDefault(); void transferActions()
+    }}>
+      {transfers.map(transfer => <div className="toolbox-transfer" key={transfer.id} tabIndex={0}
+        onDoubleClick={event => {
+          if (event.target instanceof Element && !event.target.closest('button') && transfer.status === 'done' && transfer.destination) {
+            void api().openTransfer(transfer.id, false).catch(onProblem)
+          }
+        }}
+        onContextMenu={event => { event.preventDefault(); event.stopPropagation(); void transferActions(transfer) }}
+        onKeyDown={event => {
+          if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
+            event.preventDefault(); void transferActions(transfer)
+          }
+        }}>
         <span title={transfer.error ?? transfer.name}>{transfer.direction === 'upload' ? '↑' : '↓'} {transfer.name}</span>
         <small>{transfer.status === 'running' ? (transfer.total ? `${Math.round(100 * transfer.bytes / transfer.total)}%` : '传输中…') :
           transfer.status === 'done' ? '已完成' : '失败'}</small>
         {transfer.destination && <button className="icon-button" title="定位已下载文件"
-          onClick={() => void api().revealLocal(transfer.destination!).catch(onProblem)}><Folder size={14} /></button>}
+          onClick={() => void api().openTransfer(transfer.id, true).catch(onProblem)}><Folder size={14} /></button>}
+        <button className="icon-button" title="传输操作" aria-label={`${transfer.name}的传输操作`} onClick={() => void transferActions(transfer)}><Ellipsis size={15} /></button>
+        {transfer.status === 'running' && <progress aria-label={`${transfer.name}的传输进度`} max={transfer.total || undefined} value={transfer.total ? transfer.bytes : undefined} />}
       </div>)}
       {!transfers.length && <p className="file-note muted">暂无传输记录。</p>}
     </div>

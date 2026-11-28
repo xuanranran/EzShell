@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { basicSetup } from 'codemirror'
-import { Compartment, EditorState } from '@codemirror/state'
+import { Compartment, EditorState, Prec } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
+import { getSearchQuery, search, searchPanelOpen } from '@codemirror/search'
+import { redo, redoDepth, undo, undoDepth } from '@codemirror/commands'
 import { HighlightStyle, StreamLanguage, syntaxHighlighting } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
 import { javascript } from '@codemirror/lang-javascript'
@@ -13,10 +15,10 @@ import { yaml } from '@codemirror/lang-yaml'
 import { markdown } from '@codemirror/lang-markdown'
 import { sql } from '@codemirror/lang-sql'
 import { shell } from '@codemirror/legacy-modes/mode/shell'
-import { FileText } from 'lucide-react'
-import { Modal } from './app'
-import type { FileOpen } from './inspector'
-import { cleanError } from './terminal'
+import { FileText, Redo2, Replace, Search, Undo2 } from 'lucide-react'
+import type { EditorDocument } from '../shared/api'
+import { cleanError } from './error-message'
+import { createEditorSearch, focusSearch } from './editor-search'
 
 function syntax(path: string) {
   const name = path.toLowerCase().split('/').at(-1) ?? ''
@@ -31,7 +33,7 @@ function syntax(path: string) {
   if (extension === 'md' || extension === 'markdown') return markdown()
   if (extension === 'sql') return sql()
   if (['sh', 'bash', 'zsh', 'bashrc', 'zshrc', 'bash_profile', 'profile'].includes(extension ?? '')) return StreamLanguage.define(shell)
-  return []
+  return javascript()
 }
 
 const editorTheme = EditorView.theme({
@@ -43,6 +45,11 @@ const editorTheme = EditorView.theme({
   '&.cm-focused .cm-selectionBackground, .cm-selectionBackground': { backgroundColor: '#544035' },
   '.cm-cursor': { borderLeftColor: '#f5a980' },
 }, { dark: true })
+
+const editorPhrases = EditorState.phrases.of({
+  'current match': '当前匹配', 'on line': '所在行',
+  'replaced match on line $': '已替换第 $ 行的匹配项', 'replaced $ matches': '已替换 $ 处',
+})
 
 const highlighting = syntaxHighlighting(HighlightStyle.define([
   { tag: [tags.keyword, tags.operatorKeyword, tags.modifier], color: '#e4a2eb' },
@@ -56,7 +63,7 @@ const highlighting = syntaxHighlighting(HighlightStyle.define([
   { tag: tags.invalid, color: '#ff939b' },
 ]))
 
-export default function TextEditor({ file, onClose }: { file: FileOpen; onClose(): void }) {
+export default function TextEditor({ file }: { file: EditorDocument }) {
   const mount = useRef<HTMLDivElement>(null)
   const editor = useRef<EditorView>(null)
   const editable = useRef(new Compartment())
@@ -64,6 +71,10 @@ export default function TextEditor({ file, onClose }: { file: FileOpen; onClose(
   const [changed, setChanged] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [findOpen, setFindOpen] = useState(false)
+  const [invalidQuery, setInvalidQuery] = useState(false)
+  const [history, setHistory] = useState({ undo: false, redo: false })
+  const [position, setPosition] = useState({ line: 1, column: 1 })
 
   async function save() {
     const view = editor.current
@@ -75,8 +86,8 @@ export default function TextEditor({ file, onClose }: { file: FileOpen; onClose(
     setError('')
     view.dispatch({ effects: editable.current.reconfigure([EditorView.editable.of(false), EditorState.readOnly.of(true)]) })
     try {
-      await window.workbench.writeFile(file.id, { path: file.path, version: file.version, text })
-      onClose()
+      await window.workbenchEditor.save(text)
+      window.workbenchEditor.close()
     } catch (error) {
       if (view === editor.current) view.dispatch({ effects: editable.current.reconfigure([]) })
       setError(cleanError(error))
@@ -88,11 +99,33 @@ export default function TextEditor({ file, onClose }: { file: FileOpen; onClose(
     let original: EditorState['doc']
     const state = EditorState.create({ doc: file.text, extensions: [
       file.text.includes('\r\n') ? EditorState.lineSeparator.of('\r\n') : [],
-      basicSetup, editorTheme, syntax(file.path), highlighting, editable.current.of([]),
+      basicSetup, editorTheme, syntax(file.path), highlighting, editable.current.of([]), editorPhrases, search({ createPanel: createEditorSearch }),
       EditorView.contentAttributes.of({ 'aria-label': '文件内容', spellcheck: 'false' }),
-      keymap.of([{ key: 'Mod-s', run: () => { void save(); return true } }]),
+      Prec.highest(keymap.of([
+        { key: 'Mod-f', scope: 'editor search-panel', run: view => focusSearch(view) },
+        { key: 'Mod-h', scope: 'editor search-panel', run: view => focusSearch(view, 'replace') },
+        { key: 'Mod-s', scope: 'editor search-panel', run: () => { void save(); return true } },
+      ])),
       EditorView.updateListener.of(update => {
-        if (update.docChanged) setChanged(!update.state.doc.eq(original))
+        if (update.docChanged) {
+          const dirty = !update.state.doc.eq(original)
+          setChanged(dirty)
+          window.workbenchEditor.setDirty(dirty)
+        }
+        if (update.transactions.length) {
+          const undoable = undoDepth(update.state) > 0
+          const redoable = redoDepth(update.state) > 0
+          setHistory(before => before.undo === undoable && before.redo === redoable ? before : { undo: undoable, redo: redoable })
+        }
+        if (update.selectionSet || update.docChanged) {
+          const caret = update.state.selection.main.head
+          const line = update.state.doc.lineAt(caret)
+          setPosition({ line: line.number, column: caret - line.from + 1 })
+        }
+        const open = searchPanelOpen(update.state)
+        if (open !== searchPanelOpen(update.startState)) setFindOpen(open)
+        const query = getSearchQuery(update.state)
+        if (query !== getSearchQuery(update.startState)) setInvalidQuery(query.regexp && !!query.search && !query.valid)
       }),
     ] })
     original = state.doc
@@ -102,14 +135,39 @@ export default function TextEditor({ file, onClose }: { file: FileOpen; onClose(
     return () => { editor.current = null; view.destroy() }
   }, [file])
 
-  const close = () => { if (!inFlight.current) onClose() }
-  return <Modal wide title="远程文本编辑器" onClose={close}>
-    <p className="mono muted editor-path"><FileText size={15} /> {file.path}</p>
-    <div className="code-editor" ref={mount} />
-    {error && <p className="field-error" role="alert">{error}</p>}
-    <div className="dialog-actions">
-      <button onClick={close} disabled={saving} className="muted-button">关闭</button>
-      <button className="accent-button" disabled={!changed || saving} onClick={() => void save()}>{saving ? '正在保存…' : '保存到远端'}</button>
+  function editHistory(action: typeof undo) {
+    const view = editor.current
+    if (!view || inFlight.current) return
+    if (action(view)) view.focus()
+  }
+
+  return <main className="remote-editor-window" aria-label="远程文本编辑器">
+    <header className="editor-titlebar"><h1>远程文本编辑器</h1></header>
+    <div className="editor-toolbar">
+      <p className="mono muted editor-path" title={file.path}><FileText size={15} /><span>{file.path}</span></p>
+      <div className="editor-actions" role="group" aria-label="文本编辑工具">
+        <button type="button" className="muted-button" title="撤销（Ctrl+Z）" disabled={!history.undo || saving}
+          onClick={() => editHistory(undo)}><Undo2 size={14} />撤销</button>
+        <button type="button" className="muted-button" title="重做（Ctrl+Y）" disabled={!history.redo || saving}
+          onClick={() => editHistory(redo)}><Redo2 size={14} />重做</button>
+        <button type="button" className="muted-button" title="查找（Ctrl+F）" aria-expanded={findOpen}
+          onClick={() => editor.current && focusSearch(editor.current)}><Search size={14} />查找</button>
+        <button type="button" className="muted-button" title="替换（Ctrl+H）" disabled={saving}
+          onClick={() => editor.current && focusSearch(editor.current, 'replace')}><Replace size={14} />替换</button>
+      </div>
     </div>
-  </Modal>
+    <div className={['code-editor', invalidQuery && 'invalid-search', saving && 'saving'].filter(Boolean).join(' ')} ref={mount} />
+    {error && <p className="field-error" role="alert">{error}</p>}
+    <div className="editor-footer">
+      <div className="editor-meta">
+        <span>第 {position.line} 行，第 {position.column} 列</span>
+        {changed && <span className="editor-dirty" role="status">未保存</span>}
+        {findOpen && invalidQuery && <span className="editor-search-error" role="status">正则表达式无效</span>}
+      </div>
+      <div className="dialog-actions">
+        <button onClick={() => window.workbenchEditor.close()} disabled={saving} className="muted-button">关闭</button>
+        <button className="accent-button" disabled={!changed || saving} onClick={() => void save()}>{saving ? '正在保存…' : '保存到远端'}</button>
+      </div>
+    </div>
+  </main>
 }

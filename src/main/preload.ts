@@ -1,8 +1,9 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { DesktopApi, SessionEvent, TermiusView, Transfer } from '../shared/api'
 
 const invoke = (method: string, ...args: unknown[]) => ipcRenderer.invoke('workbench:' + method, ...args)
 const api: DesktopApi = {
+  platform: process.platform,
   workspace: () => invoke('workspace'),
   saveHost: (...args) => invoke('saveHost', ...args),
   removeHost: id => invoke('removeHost', id),
@@ -34,6 +35,7 @@ const api: DesktopApi = {
   recordCommand: command => invoke('recordCommand', command),
   findFinalShell: () => invoke('findFinalShell'),
   importWorkspace: (...args) => invoke('importWorkspace', ...args),
+  importConnectionText: (...args) => invoke('importConnectionText', ...args),
   exportWorkspace: item => invoke('exportWorkspace', item),
   openVendor: () => invoke('openVendor'),
   finalShellPull: credentials => invoke('finalShellPull', credentials),
@@ -57,6 +59,8 @@ const api: DesktopApi = {
   closeSession: id => invoke('closeSession', id),
   readTerminalClipboard: () => invoke('readTerminalClipboard'),
   writeTerminalClipboard: value => invoke('writeTerminalClipboard', value),
+  tabMenu: (...args) => invoke('tabMenu', ...args),
+  networkMenu: (...args) => invoke('networkMenu', ...args),
   terminalMenu: (...args) => invoke('terminalMenu', ...args),
   toggleFullScreen: () => invoke('toggleFullScreen'),
   onSession: listener => {
@@ -64,6 +68,9 @@ const api: DesktopApi = {
     ipcRenderer.on('workbench:session', callback)
     return () => { ipcRenderer.removeListener('workbench:session', callback) }
   },
+  transferMenu: id => invoke('transferMenu', id),
+  retryTransfer: id => invoke('retryTransfer', id),
+  openTransfer: (...args) => invoke('openTransfer', ...args),
   onTransfer: listener => {
     const callback = (_: unknown, transfer: Transfer) => listener(transfer)
     ipcRenderer.on('workbench:transfer', callback)
@@ -71,15 +78,14 @@ const api: DesktopApi = {
   },
   directory: (...args) => invoke('directory', ...args),
   completePath: (...args) => invoke('completePath', ...args),
-  readFile: (...args) => invoke('readFile', ...args),
-  writeFile: (...args) => invoke('writeFile', ...args),
+  openEditor: (...args) => invoke('openEditor', ...args),
   mkdir: (...args) => invoke('mkdir', ...args),
   rename: (...args) => invoke('rename', ...args),
   removeFile: (...args) => invoke('removeFile', ...args),
   removeTree: (...args) => invoke('removeTree', ...args),
   createFile: (...args) => invoke('createFile', ...args),
   chmod: (...args) => invoke('chmod', ...args),
-  fileMenu: kind => invoke('fileMenu', kind),
+  fileMenu: (...args) => invoke('fileMenu', ...args),
   copyRemotePath: path => invoke('copyRemotePath', path),
   processMenu: (...args) => invoke('processMenu', ...args),
   copyProcessText: value => invoke('copyProcessText', value),
@@ -88,14 +94,21 @@ const api: DesktopApi = {
   openRemote: (...args) => invoke('openRemote', ...args),
   finishExternal: (...args) => invoke('finishExternal', ...args),
   upload: (...args) => invoke('upload', ...args),
+  replaceDroppedFile: (...args) => invoke('replaceDroppedFile', ...args),
+  droppedFilePath: file => webUtils.getPathForFile(file),
+  moveRemoteFiles: (...args) => invoke('moveRemoteFiles', ...args),
+  prepareFileDrag: (...args) => invoke('prepareFileDrag', ...args),
+  startFileDrag: token => ipcRenderer.send('workbench:startFileDrag', token),
   download: (...args) => invoke('download', ...args),
   localPlaces: () => invoke('localPlaces'),
   localDirectory: target => invoke('localDirectory', target),
+  fileTypeLabels: types => invoke('fileTypeLabels', types),
   fileTypeIcon: type => invoke('fileTypeIcon', type),
   revealLocal: target => invoke('revealLocal', target),
   downloadFolder: () => invoke('downloadFolder'),
   setDownloadFolder: target => invoke('setDownloadFolder', target),
   traceHost: host => invoke('traceHost', host),
+  hostRegistration: host => invoke('hostRegistration', host),
   measureDownload: id => invoke('measureDownload', id),
   stats: id => invoke('stats', id),
   processes: id => invoke('processes', id),

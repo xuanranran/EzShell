@@ -1,9 +1,11 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { release } from 'node:os'
 import { io, type Socket } from 'socket.io-client'
 import { z } from 'zod'
-import { decryptTermius, encryptTermius, legacyTermius, legacyTermiusKeys, sealTermius, termiusLibrary, type TermiusLibrary } from './termius-crypto'
+import { decryptTermius, encryptTermius, legacyTermius, legacyTermiusKeys, sealTermius, termiusKeyPair, termiusKeyPairBox,
+  termiusPasswordBox, termiusSecretBox, type Cryptor } from './termius-crypto'
 import { readPersonalKeyRecord } from './termius-key-record'
+import { prepareTermiusSrp } from './termius-srp'
 
 const origin = 'https://api.termius.com'
 const version = '10.4.1'
@@ -64,7 +66,7 @@ class LoginError extends Error {
       6: 'Termius 要求更新客户端协议。',
       8: 'Termius 拒绝了登录证明。',
       10: 'Termius 验证码无效或已过期。',
-      12: '请在邮件或官方客户端中批准 Shell Workbench 设备，然后重试。',
+      12: '请在邮件或官方客户端中批准 EzShell 设备，然后重试。',
     }[code] ?? 'Termius 登录未完成。')
   }
 }
@@ -109,10 +111,10 @@ function exchange(socket: Socket, event: string, timeout: number, action?: () =>
 }
 
 function deviceInfo(id: string) {
-  return { token: id, app_version: version, os_version: release(), name: 'Shell Workbench', sub_name: '' }
+  return { token: id, app_version: version, os_version: release(), name: 'EzShell', sub_name: '' }
 }
 
-async function srpLogin(library: TermiusLibrary, credentials: TermiusLogin, deviceId: string) {
+async function srpLogin(credentials: TermiusLogin, deviceId: string) {
   const socket = io(origin + '/login_v2', {
     autoConnect: false, path: '/socket.io/grpc-proxy', transports: ['websocket'],
     reconnection: false, multiplex: false, timeout: 12000,
@@ -123,24 +125,21 @@ async function srpLogin(library: TermiusLibrary, credentials: TermiusLogin, devi
       email: credentials.email, otp_token: credentials.otp, device: { ...deviceInfo(deviceId), mobile_type: 3 },
     }))
     const challenge = challengeSchema.parse(normalizeKeys(initial))
-    const session = new library.srp.ClientSession()
-    if (!session.configure({ identifier: challenge.identifier, password: credentials.password, salt: Buffer.from(challenge.salt, 'base64'), version: 1 }) ||
-      !session.generateVerifier() || !session.agreeServerPublicValue(challenge.public_data)) {
-      throw new Error('Termius 登录挑战校验失败。')
-    }
-    const response = await exchange(socket, 'finalResponse', 25000, () => socket.emit('finalRequest', {
-      public_data: session.getPublicValue(), proof: session.generateProof(),
-    }))
-    const final = z.object({ proof: z.string().min(1).max(4096), session_salt: base64 }).parse(normalizeKeys(response))
-    if (!session.validateServerProof(final.proof)) throw new Error('Termius 服务端证明校验失败。')
-    const saltedKey = session.getSaltedSecretKey(Buffer.from(final.session_salt, 'base64'))
-    if (!saltedKey || saltedKey.length !== 32) throw new Error('无法派生 Termius 登录会话密钥。')
+    const session = await prepareTermiusSrp(challenge.identifier, credentials.password, Buffer.from(challenge.salt, 'base64'), challenge.public_data)
     try {
-      const reply = loginReply.parse(normalizeKeys(response))
-      const token = decryptTermius(library.crypto.systems.FromEncryptionKey(saltedKey), reply.credentials.token).toString('utf8')
-      reply.credentials.token = tokenSchema.parse(token)
-      return reply
-    } finally { saltedKey.fill(0) }
+      const response = normalizeKeys(await exchange(socket, 'finalResponse', 25000, () => socket.emit('finalRequest', {
+        public_data: session.publicValue, proof: session.proof,
+      })))
+      const final = z.object({ proof: z.string().min(1).max(4096), session_salt: base64 }).parse(response)
+      const saltedKey = await session.sessionKey(final.proof, Buffer.from(final.session_salt, 'base64'))
+      const box = termiusSecretBox(saltedKey)
+      saltedKey.fill(0)
+      try {
+        const reply = loginReply.parse(response)
+        reply.credentials.token = tokenSchema.parse(decryptTermius(box, reply.credentials.token).toString('utf8'))
+        return reply
+      } finally { box.close() }
+    } finally { session.close() }
   } finally {
     socket.close()
   }
@@ -168,8 +167,7 @@ async function request(path: string, signal: AbortSignal, token?: string, body?:
   return response.json()
 }
 
-async function personalKeySet(library: TermiusLibrary, credentials: TermiusLogin, token: string, signal: AbortSignal,
-  passwordKey: ReturnType<TermiusLibrary['crypto']['systems']['FromPassword']>, earlier: unknown) {
+async function personalKeySet(credentials: TermiusLogin, token: string, signal: AbortSignal, passwordKey: Cryptor, earlier: unknown) {
   const inline = readPersonalKeyRecord(normalizeKeys(earlier))
   if (inline.status === 'ready') return inline.key
   const read = () => request(personalKeysPath, signal, token).then(normalizeKeys).then(record => readPersonalKeyRecord(record)).catch(error => {
@@ -189,12 +187,13 @@ async function personalKeySet(library: TermiusLibrary, credentials: TermiusLogin
       return row.success && row.data.is_shared !== true && row.data.encrypted_with == null && typeof row.data.content === 'string'
     }))
   if (existingPersonalEncryption) throw new Error('个人 Vault 已有加密数据，无法安全初始化新密钥。请在官方客户端确认原密钥。')
-  const pair = library.crypto.utils.generateKeyPair()
-  const secret = library.crypto.utils.generateEncryptionKey()
+  const pair = termiusKeyPair()
+  const secret = randomBytes(32)
+  const encryption = termiusKeyPairBox(pair)
   try {
     const payload = {
       public_key: pair.publicKey.toString('base64'), encrypted_private_key: sealTermius(passwordKey, pair.privateKey),
-      encrypted_personal_key: sealTermius(library.crypto.systems.FromKeyPair(pair), secret),
+      encrypted_personal_key: sealTermius(encryption, secret),
     }
     try {
       const result = readPersonalKeyRecord(normalizeKeys(await request(personalKeysPath, signal, token, payload)))
@@ -208,6 +207,7 @@ async function personalKeySet(library: TermiusLibrary, credentials: TermiusLogin
   } finally {
     pair.privateKey.fill(0)
     secret.fill(0)
+    encryption.close()
   }
 }
 
@@ -259,11 +259,10 @@ function pushWebSocket(token: string, value: WireObject, signal: AbortSignal): P
 }
 
 export async function openTermius(credentials: TermiusLogin, deviceId: string): Promise<TermiusConnection> {
-  const library = termiusLibrary()
   const controller = new AbortController()
   let reply: z.infer<typeof loginReply>
   try {
-    reply = await srpLogin(library, credentials, deviceId)
+    reply = await srpLogin(credentials, deviceId)
   } catch (error) {
     if (!(error instanceof LoginError) || error.code !== 7) throw error
     reply = loginReply.parse(await request('/api/v3.3/auth/device/login/', controller.signal, undefined, {
@@ -280,15 +279,18 @@ export async function openTermius(credentials: TermiusLogin, deviceId: string): 
   const legacy = legacyTermius(credentials.password, salt, hmacSalt)
   let personal: string | undefined
   if (schema === 'v5') {
-    const system = library.crypto.systems.FromPassword(Buffer.from(credentials.password), Buffer.concat([salt, hmacSalt]))
-    const key = await personalKeySet(library, credentials, token, controller.signal, system, reply.credentials.personal_keyset ?? undefined)
-    const privateKey = decryptTermius(system, key.encrypted_private_key)
+    const system = await termiusPasswordBox(Buffer.from(credentials.password), Buffer.concat([salt, hmacSalt]))
     try {
-      const pair = library.crypto.systems.FromKeyPair({ publicKey: Buffer.from(key.public_key, 'base64'), privateKey })
-      const personalKey = decryptTermius(pair, key.encrypted_personal_key)
-      try { personal = personalKey.toString('base64') }
-      finally { personalKey.fill(0) }
-    } finally { privateKey.fill(0) }
+      const key = await personalKeySet(credentials, token, controller.signal, system, reply.credentials.personal_keyset ?? undefined)
+      const privateKey = decryptTermius(system, key.encrypted_private_key)
+      try {
+        const pair = termiusKeyPairBox({ publicKey: Buffer.from(key.public_key, 'base64'), privateKey })
+        try {
+          const personalKey = decryptTermius(pair, key.encrypted_personal_key)
+          try { personal = personalKey.toString('base64') } finally { personalKey.fill(0) }
+        } finally { pair.close() }
+      } finally { privateKey.fill(0) }
+    } finally { system.close() }
   }
   return resumeTermius(termiusResumeSchema.parse({ version: 1, accountId: String(account.user_id), email: credentials.email, schema,
     token, websocket: !!account.authorized_features?.websocket_sync, legacy: legacy.material, personal }))
@@ -300,7 +302,7 @@ export function resumeTermius(resume: TermiusResume): TermiusConnection {
   const [key, hmacKey, salt, hmacSalt] = resume.legacy.map(value => Buffer.from(value, 'base64'))
   const legacy = legacyTermiusKeys(key, hmacKey, salt, hmacSalt)
   const personalKey = resume.personal ? Buffer.from(resume.personal, 'base64') : undefined
-  const personal = personalKey ? termiusLibrary().crypto.systems.FromEncryptionKey(personalKey) : undefined
+  const personal = personalKey ? termiusSecretBox(personalKey) : undefined
   personalKey?.fill(0)
   return {
     accountId, email, schema, resume,
@@ -310,6 +312,6 @@ export function resumeTermius(resume: TermiusResume): TermiusConnection {
       : jsonRecord.parse(await request(syncPath, controller.signal, token, data)),
     encrypt: (text, old = schema === 'v3') => old ? legacy.encrypt(text) : encryptTermius(personal!, text),
     decrypt: (text, old = schema === 'v3') => old ? legacy.decrypt(text) : decryptTermius(personal!, text).toString('utf8'),
-    close: () => { controller.abort(); key.fill(0); hmacKey.fill(0) },
+    close: () => { controller.abort(); personal?.close(); key.fill(0); hmacKey.fill(0) },
   }
 }

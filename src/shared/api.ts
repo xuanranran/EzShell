@@ -62,20 +62,29 @@ export type TermiusView = { email?: string; refreshed?: number; error?: string; 
 
 export type HostInput = z.infer<typeof hostSchema>
 export type Host = HostInput & { readonly id: string }
+export const connectionIdentity = ({ host, port, username, group, name }: Pick<Host, 'host' | 'port' | 'username' | 'group' | 'name'>) =>
+  JSON.stringify([host.toLowerCase(), port, username, group, name])
 export type QuickInput = z.infer<typeof quickSchema>
 export type QuickCommand = QuickInput & { readonly id: string }
 export type Secret = z.infer<typeof secretSchema>
 export type SessionRequest = { id: string; hostId?: string; termiusHostId?: string; localShell?: LocalShell; secret?: Secret; rememberSecret?: boolean; cols: number; rows: number }
 export type SessionEvent =
   | { id: string; kind: 'output'; data: Uint8Array | string }
-  | { id: string; kind: 'status'; status: 'ready' | 'closed' | 'error'; message?: string }
+  | { id: string; kind: 'status'; status: 'ready' | 'closed' | 'error'; message?: string; needsCredential?: boolean }
   | { id: string; kind: 'cwd'; path: string }
 export type HostTrust = { id: string; address: string; fingerprint: string; previous: string[]; algorithm?: string }
 export type FileEntry = { name: string; kind: 'directory' | 'file' | 'link'; size: number; modified: number; mode?: number; user?: string; group?: string }
 export const fileKindSchema = z.enum(['directory', 'file', 'link'])
-export type FileMenuAction = 'refresh' | 'open' | 'text' | 'system' | 'external' | 'editor' | 'copy' | 'download' | 'upload' |
-  'archive' | 'mkdir' | 'createFile' | 'rename' | 'delete' | 'recursive' | 'permissions'
+export type FileMenuAction = 'refresh' | 'open' | 'editor' | 'copy' | 'download' | 'upload' |
+  'preferText' | 'preferSystem' | 'preferBuiltIn' | 'preferExternal' | 'archive' | 'rebuild' | 'mkdir' | 'createFile' | 'rename' | 'delete' | 'quickDelete' | 'permissions' | 'dragOut' | 'cut' | 'paste'
+export const fileOpenPreferencesSchema = z.object({ mode: z.enum(['text', 'system']), editor: z.enum(['builtIn', 'external']) })
+export type FileOpenPreferences = z.infer<typeof fileOpenPreferencesSchema>
 export type ProcessMenuAction = 'details' | 'pid' | 'command' | 'executable'
+export const permissionScopeSchema = z.enum(['all', 'files', 'directories'])
+export type PermissionScope = z.infer<typeof permissionScopeSchema>
+export type TransferMenuAction = 'retry' | 'open' | 'reveal' | 'remove' | 'clear'
+export type NetworkMenuAction = 'ip' | 'port' | 'trace'
+export type TabMenuAction = 'duplicate' | 'connect' | 'connectAll' | 'disconnect' | 'close' | 'closeOthers' | 'closeAll'
 export type TerminalMenuAction = 'copy' | 'paste' | 'pasteSelection' | 'find' | 'clear' | 'reconnect'
 export type Directory = { path: string; entries: FileEntry[] }
 export type FileEdit = { path: string; text: string; version: string }
@@ -95,7 +104,7 @@ export type LibraryView = { groups: string[]; trash: { id: string; name: string;
 export type LocalDirectory = { path: string; parent?: string; entries: (FileEntry & { path: string })[] }
 export type LocalPlace = { label: string; path: string }
 export type ImportSource = { path: string; hosts: number; invalid: number }
-export type HostProcess = { pid: number; started?: string; user: string; name: string; memoryKiB?: number; cpu?: number; command?: string; executable?: string }
+export type HostProcess = { pid: number; started?: string; user: string; name: string; memoryKiB?: number; memoryPercent?: number; cpu?: number; command?: string; executable?: string }
 export type ProcessDetails = { executable?: string; cwd?: string; environment?: { name: string; value: string }[]; truncated?: boolean }
 export type MountUsage = { device: string; path: string; availableKiB: number; totalKiB: number; usedKiB: number; percent: number }
 export type InterfaceRate = { name: string; receive: number; transmit: number; receivedBytes: number; sentBytes: number }
@@ -107,9 +116,19 @@ export type HostStats = { cpu?: number; uptime?: string; memory?: string; memory
   system: SystemProfile; cpuBreakdown?: number[]; ram?: MemoryUse; swapSpace?: MemoryUse }
 export const diagnosticSchema = z.enum(['system', 'network', 'routes', 'trace'])
 export type Diagnostic = z.infer<typeof diagnosticSchema>
-export type DiagnosticSection = { title: string; text?: string; columns?: string[]; rows?: string[][] }
+export type DiagnosticSection = { kind?: 'endpoints'; title: string; text?: string; columns?: string[]; rows?: string[][] }
+export type HostRegistration = { address: string; fields: [string, string][]; notice?: string }
+export type EditorDocument = Pick<FileEdit, 'path' | 'text'>
+export type EditorApi = {
+  platform: NodeJS.Platform
+  document(): Promise<EditorDocument>
+  save(text: string): Promise<void>
+  setDirty(dirty: boolean): void
+  close(): void
+}
 
 export interface DesktopApi {
+  platform: NodeJS.Platform
   workspace(): Promise<Workspace>
   saveHost(host: HostInput, secret?: Secret): Promise<Host>
   removeHost(id: string): Promise<void>
@@ -132,7 +151,8 @@ export interface DesktopApi {
   removeCommand(id: string): Promise<void>
   recordCommand(command: string): Promise<void>
   findFinalShell(): Promise<ImportSource[]>
-  importWorkspace(kind: 'folder' | 'backup', detectedPath?: string): Promise<ImportResult | null>
+  importWorkspace(kind: 'folder' | 'backup', detectedPath?: string, destination?: string): Promise<ImportResult | null>
+  importConnectionText(text: string, destination?: string): Promise<ImportResult>
   exportWorkspace(item?: LibraryItem): Promise<boolean>
   openVendor(): Promise<void>
   finalShellPull(credentials: FinalShellCredentials): Promise<FinalShellResult>
@@ -142,8 +162,8 @@ export interface DesktopApi {
   termiusRefresh(): Promise<TermiusView>
   termiusSave(input: TermiusHostInput): Promise<TermiusView>
   termiusRemove(kind: TermiusItemKind, id: string, revision?: string): Promise<TermiusView>
-  termiusCopyIn(kind: TermiusItemKind, id: string, passphrase?: string): Promise<TermiusView>
-  termiusCopyOut(kind: TermiusItemKind, id: string): Promise<void>
+  termiusCopyIn(kind: TermiusItemKind, id: string, passphrase?: string, expectedEmail?: string): Promise<TermiusView>
+  termiusCopyOut(kind: TermiusItemKind, id: string, destination?: string, expectedEmail?: string): Promise<void>
   termiusLocalFingerprints(): Promise<{ id: string; label: string }[]>
   onTermius(listener: (view: TermiusView) => void): () => void
   createSession(request: SessionRequest): Promise<void>
@@ -154,19 +174,23 @@ export interface DesktopApi {
   readTerminalClipboard(): Promise<string>
   writeTerminalClipboard(value: string): Promise<void>
   terminalMenu(hasSelection: boolean, connected: boolean): Promise<TerminalMenuAction | null>
+  tabMenu(canDuplicate: boolean, canConnect: boolean, canConnectAll: boolean, canDisconnect: boolean, hasOthers: boolean): Promise<TabMenuAction | null>
+  networkMenu(hasIp: boolean, hasPort: boolean): Promise<NetworkMenuAction | null>
   toggleFullScreen(): Promise<boolean>
+  transferMenu(id?: string): Promise<TransferMenuAction | null>
+  retryTransfer(id: string): Promise<boolean>
+  openTransfer(id: string, reveal: boolean): Promise<void>
   onTransfer(listener: (event: Transfer) => void): () => void
   directory(id: string, path: string): Promise<Directory>
-  completePath(id: string, parent: string, prefix: string, cwd?: string): Promise<{ name: string; directory: boolean }[]>
-  readFile(id: string, path: string): Promise<FileEdit>
-  writeFile(id: string, file: FileEdit): Promise<void>
+  completePath(id: string, parent: string, prefix: string, cwd?: string, showHidden?: boolean, fullPath?: boolean): Promise<{ name: string; directory: boolean; path?: string }[]>
+  openEditor(id: string, path: string): Promise<void>
   mkdir(id: string, parent: string, name: string): Promise<void>
   rename(id: string, parent: string, oldName: string, newName: string): Promise<void>
   removeFile(id: string, path: string, directory: boolean): Promise<void>
-  removeTree(id: string, path: string): Promise<void>
+  removeTree(id: string, paths: string | string[]): Promise<void>
   createFile(id: string, parent: string, name: string): Promise<void>
-  chmod(id: string, path: string, mode: number): Promise<void>
-  fileMenu(kind?: FileEntry['kind']): Promise<FileMenuAction | null>
+  chmod(id: string, path: string, mode: number, scope?: PermissionScope, mask?: number): Promise<void>
+  fileMenu(kind?: FileEntry['kind'], tree?: boolean, preferences?: FileOpenPreferences, selection?: { count: number; exportable: boolean; paste: boolean }): Promise<FileMenuAction | null>
   copyRemotePath(path: string): Promise<void>
   processMenu(hasCommand: boolean, hasExecutable: boolean): Promise<ProcessMenuAction | null>
   copyProcessText(value: string): Promise<void>
@@ -174,15 +198,22 @@ export interface DesktopApi {
   chooseEditor(): Promise<string | null>
   openRemote(id: string, path: string, mode: 'external' | 'system'): Promise<string | null>
   finishExternal(handle: string, save: boolean): Promise<void>
-  upload(id: string, path: string, localFiles?: string[]): Promise<boolean>
+  upload(id: string, path: string, localFiles?: string[], source?: 'drop'): Promise<boolean>
+  replaceDroppedFile(id: string, remote: string, local: string): Promise<boolean>
+  droppedFilePath(file: File): string
+  moveRemoteFiles(id: string, sources: string[], folder: string): Promise<number>
+  prepareFileDrag(id: string, files: string[]): Promise<string>
+  startFileDrag(token: string): void
   download(id: string, path: string): Promise<boolean>
   localPlaces(): Promise<LocalPlace[]>
   localDirectory(path: string): Promise<LocalDirectory>
+  fileTypeLabels(types: string[]): Promise<Record<string, string>>
   fileTypeIcon(type: string): Promise<string | undefined>
   revealLocal(path: string): Promise<void>
   downloadFolder(): Promise<string>
   setDownloadFolder(path: string | null): Promise<string>
   traceHost(host: string): Promise<DiagnosticSection[]>
+  hostRegistration(host: string): Promise<HostRegistration>
   measureDownload(id: string): Promise<{ bytes: number; milliseconds: number }>
   stats(id: string): Promise<HostStats>
   processes(id: string): Promise<HostProcess[]>

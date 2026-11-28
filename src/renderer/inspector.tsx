@@ -1,17 +1,16 @@
 import { useEffect, useState } from 'react'
 import { Cable, Folder, History, SquareTerminal, Pencil, Play, Plus, Trash2 } from 'lucide-react'
-import type { FileEdit, Forward, QuickCommand } from '../shared/api'
+import type { Forward, QuickCommand } from '../shared/api'
 import { Files } from './file-browser'
 import type { Tab } from './terminal'
 
-export type FileOpen = FileEdit & { id: string }
 type Panel = 'files' | 'commands' | 'forward'
 
 const api = () => window.workbench
 
-export function Inspector({ tab, cwd, commands, history, onProblem, onRun, onFill, onEdit, onCommand }: {
+export function Inspector({ tab, cwd, commands, history, onProblem, onRun, onFill, onCommand }: {
   tab?: Tab; cwd?: string; commands: QuickCommand[]; history: string[]; onProblem(error: unknown): void
-  onRun(command: string): void; onFill(command: string): void; onEdit(file: FileOpen): void
+  onRun(command: string): void; onFill(command: string): void
   onCommand(command?: QuickCommand): void
 }) {
   const [panel, setPanel] = useState<Panel>('files')
@@ -23,7 +22,7 @@ export function Inspector({ tab, cwd, commands, history, onProblem, onRun, onFil
       <button className={panel === 'commands' ? 'selected' : ''} onClick={() => setPanel('commands')}><SquareTerminal size={15} /> 命令</button>
       <button className={panel === 'forward' ? 'selected' : ''} onClick={() => setPanel('forward')}><Cable size={15} /> 转发</button>
     </nav>
-    {panel === 'files' && (ssh ? <Files key={ssh} id={ssh} cwd={cwd} onProblem={onProblem} onEdit={onEdit} />
+    {panel === 'files' && (ssh ? <Files key={ssh} id={ssh} cwd={cwd} onProblem={onProblem} />
       : <PanelEmpty icon={<Folder size={25} />} title="远程文件" detail={tab?.status === 'opening' ? '正在建立 SSH 连接…' : '连接 SSH 后浏览文件、传输和编辑。'} />)}
     {panel === 'commands' && <div className="pane-content command-pane">
       <div className="pane-heading"><h2>快捷命令</h2><button className="icon-button" title="添加快捷命令" onClick={() => onCommand()}><Plus size={16} /></button></div>
@@ -35,7 +34,7 @@ export function Inspector({ tab, cwd, commands, history, onProblem, onRun, onFil
         <button className="icon-button" title="编辑快捷命令" onClick={() => onCommand(command)}><Pencil size={13} /></button>
       </div>)}
       <div className="pane-heading secondary-heading"><h2><History size={15} /> 执行历史</h2></div>
-      {!history.length && <p className="muted">通过命令栏发送的命令会显示在这里。</p>}
+      {!history.length && <p className="muted">在终端或命令栏提交的命令会显示在这里。</p>}
       {history.slice(0, 60).map(command => <button key={command} className="history-command mono" title={command} onClick={() => onFill(command)}>{command}</button>)}
     </div>}
     {panel === 'forward' && (ssh ? <ForwardPanel key={ssh} id={ssh} onProblem={onProblem} />

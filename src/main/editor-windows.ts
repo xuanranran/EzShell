@@ -1,0 +1,116 @@
+import { BrowserWindow, dialog, ipcMain, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
+import path from 'node:path'
+import { z } from 'zod'
+import type { FileEdit } from '../shared/api'
+import { rendererSource } from './renderer-source'
+import type { Sessions } from './sessions'
+
+const editorPage = path.join(__dirname, '../renderer/editor.html')
+const isEditorPage = rendererSource(editorPage)
+const editorText = z.string().max(1024 * 1024)
+
+type Editor = { window: BrowserWindow; session: string; file: FileEdit; dirty: boolean; saving: boolean; confirming: boolean }
+
+export class EditorWindows {
+  private readonly windows = new Map<string, Editor>()
+  private readonly senders = new Map<number, Editor>()
+
+  constructor(private readonly connections: Sessions, private readonly onEmpty: () => void) {
+    ipcMain.handle('editor:document', event => {
+      const { file } = this.authorize(event)
+      return { path: file.path, text: file.text }
+    })
+    ipcMain.handle('editor:save', async (event, text: unknown) => {
+      const editor = this.authorize(event)
+      if (editor.saving) return
+      const content = editorText.parse(text)
+      editor.saving = true
+      try {
+        await connections.writeFile(editor.session, { ...editor.file, text: content })
+        editor.dirty = false
+      } finally { editor.saving = false }
+    })
+    ipcMain.on('editor:dirty', (event, dirty: unknown) => {
+      const editor = this.from(event)
+      if (editor && typeof dirty === 'boolean') editor.dirty = dirty
+    })
+    ipcMain.on('editor:close', (event) => { this.from(event)?.window.close() })
+  }
+
+  hasOpenWindows() { return this.windows.size > 0 }
+
+  async open(session: string, remote: string, signal: AbortSignal) {
+    const key = JSON.stringify([session, remote])
+    const existing = this.windows.get(key)
+    if (existing) { this.reveal(existing.window); return }
+    const file = await this.connections.readFile(session, remote)
+    signal.throwIfAborted()
+    const pending = this.windows.get(key)
+    if (pending) { this.reveal(pending.window); return }
+    const title = `${path.posix.basename(file.path)} · 远程文本编辑器`
+    const window = new BrowserWindow({
+      width: 1050, height: 760, minWidth: 620, minHeight: 400, show: false, title, backgroundColor: '#242424',
+      titleBarStyle: 'hidden',
+      ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 12, y: 11 } } :
+        { titleBarOverlay: { color: '#161616', symbolColor: '#d8d8d8', height: 36 } }),
+      webPreferences: {
+        preload: path.join(__dirname, 'editor-preload.js'), sandbox: true, nodeIntegration: false, contextIsolation: true,
+      },
+    })
+    const editor: Editor = { window, session, file, dirty: false, saving: false, confirming: false }
+    const sender = window.webContents.id
+    this.windows.set(key, editor)
+    this.senders.set(sender, editor)
+    window.removeMenu()
+    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    window.webContents.on('will-navigate', event => event.preventDefault())
+    window.on('page-title-updated', event => event.preventDefault())
+    window.on('close', event => {
+      if (!editor.dirty && !editor.saving) return
+      event.preventDefault()
+      if (!editor.saving && !editor.confirming) void this.confirmDiscard(editor).catch(() => {})
+    })
+    window.once('closed', () => {
+      this.windows.delete(key)
+      this.senders.delete(sender)
+      if (!this.hasOpenWindows()) this.onEmpty()
+    })
+    window.once('ready-to-show', () => this.reveal(window))
+    try { await window.loadFile(editorPage) }
+    catch (error) {
+      if (!window.isDestroyed()) window.destroy()
+      throw error
+    }
+  }
+
+  private reveal(window: BrowserWindow) {
+    if (window.isMinimized()) window.restore()
+    window.show()
+    window.focus()
+  }
+
+  private from(event: IpcMainEvent | IpcMainInvokeEvent) {
+    const editor = this.senders.get(event.sender.id)
+    return editor && event.senderFrame === event.sender.mainFrame && isEditorPage(event.senderFrame.url) ? editor : undefined
+  }
+
+  private authorize(event: IpcMainInvokeEvent) {
+    const editor = this.from(event)
+    if (!editor) throw new Error('不受信任的编辑器请求来源。')
+    return editor
+  }
+
+  private async confirmDiscard(editor: Editor) {
+    editor.confirming = true
+    try {
+      const { response } = await dialog.showMessageBox(editor.window, {
+        type: 'warning', title: '关闭远程文本编辑器', message: '文件有未保存的修改。',
+        buttons: ['继续编辑', '放弃修改'], defaultId: 0, cancelId: 0,
+      })
+      if (response === 1 && !editor.window.isDestroyed()) {
+        editor.dirty = false
+        editor.window.close()
+      }
+    } finally { editor.confirming = false }
+  }
+}

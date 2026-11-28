@@ -1,6 +1,6 @@
 import { createHash, randomInt } from 'node:crypto'
 import { utils } from 'ssh2'
-import type { TermiusHostInput, TermiusItemKind, TermiusView } from '../shared/api'
+import { connectionIdentity, type TermiusHostInput, type TermiusItemKind, type TermiusView } from '../shared/api'
 import { openTermius, termiusSessionRejected, type TermiusConnection, type TermiusLogin, type TermiusResume, type WireObject } from './termius-api'
 
 const encryptedFields = {
@@ -115,6 +115,7 @@ export class TermiusVault {
   }
 
   get accountId() { return this.connection?.accountId }
+  get accountEmail() { return this.connection?.email }
 
   login(credentials: TermiusLogin, persist?: (data: TermiusResume) => Promise<void>) {
     return this.run(async () => {
@@ -204,10 +205,15 @@ export class TermiusVault {
       .flatMap(item => item.fingerprint ? [item.fingerprint] : [])
   }
 
-  saveHost(input: TermiusHostInput, material?: CloudKey, accountId = this.accountId) {
+  saveHost(input: TermiusHostInput, material?: CloudKey, accountId = this.accountId, skipExisting = false) {
     return this.run(async () => {
       this.requireAccount(accountId)
       await this.sync(false)
+      if (skipExisting) {
+        const identity = connectionIdentity(input)
+        const view = this.view()
+        if (view.hosts.some(host => connectionIdentity(host) === identity)) return view
+      }
       const draft: WireObject = {}
       const make = this.writeWith(draft)
       const key = material ? make('sshkeycrypt_set', {
@@ -220,8 +226,15 @@ export class TermiusVault {
       make('sshconfigidentity_set', {}, { ssh_config: config, identity })
       let group: string | number | null = null
       if (input.group.trim()) {
-        const current = [...this.data.group_set.values()].find(row => groupName(this.data, row.id) === input.group)
-        group = current?.id ?? make('group_set', { label: input.group }, { parent_group: null, ssh_config: null, telnet_config: null })
+        const groups = new Map([...this.data.group_set.values()].map(row => [groupName(this.data, row.id), row.id]))
+        group = groups.get(input.group) ?? null
+        if (group === null) {
+          let name = ''
+          for (const label of input.group.split(' / ').filter(Boolean)) {
+            name = name ? name + ' / ' + label : label
+            group = groups.get(name) ?? make('group_set', { label }, { parent_group: group, ssh_config: null, telnet_config: null })
+          }
+        }
       }
       const ref = make('host_set', { label: input.name, address: input.host }, { group, ssh_config: config, telnet_config: null })
       return this.pushCreated(draft, 'host_set', ref)

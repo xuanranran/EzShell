@@ -25,7 +25,9 @@ const programs: Partial<Record<LocalShell, { candidates: string[]; args: string[
 
 export async function localProgram(shell: LocalShell = 'default'): Promise<Program> {
   if (shell === 'default') {
-    return windows ? { executable: windowsPowerShell, args: ['-NoLogo'] } : { executable: process.env.SHELL || '/bin/sh', args: [] }
+    if (windows) return { executable: windowsPowerShell, args: ['-NoLogo'] }
+    if (process.platform === 'darwin') return { executable: process.env.SHELL || '/bin/zsh', args: ['-l'] }
+    return { executable: process.env.SHELL || '/bin/sh', args: [] }
   }
   const program = programs[shell]
   const candidates = program?.candidates.flatMap(name => path.isAbsolute(name) ? [name] :

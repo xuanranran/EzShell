@@ -4,6 +4,8 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import type { Client, ClientChannel } from 'ssh2'
 import type { Diagnostic, DiagnosticSection, HostProcess, HostStats, InterfaceRate, MountUsage, ProcessDetails } from '../shared/api'
+import { lookupIpLocation } from './ip-location'
+import { networkSample, networkTable } from './network-endpoints'
 
 const runLocal = promisify(execFile)
 const outputLimit = 512 * 1024
@@ -80,14 +82,10 @@ const processSample = String.raw`'
     printf "%s\t%s\t%.0f\t%s\t%s\t%s\n", pid, stat[20], stat[12] + stat[13], (uid in users ? users[uid] : uid), rss, name;
   }'`
 
-const sampleCommands = [
-  'echo ---cpu---; grep "^cpu " /proc/stat; echo ---cores---; grep -c "^cpu[0-9]" /proc/stat',
-  `echo ---ticks---; awk -v details=0 ${processSample} /proc/[0-9]*/stat 2>/dev/null`,
-  'echo ---netstart---; cat /proc/net/dev; echo ---start---; cut -d " " -f 1 /proc/uptime',
-  'sleep 1; echo ---end---; cut -d " " -f 1 /proc/uptime; echo ---netend---; cat /proc/net/dev',
-  'echo ---cpuend---; grep "^cpu " /proc/stat',
-  `echo ---process---; awk -v details=1 ${processSample} /etc/passwd /proc/[0-9]*/stat 2>/dev/null`,
-]
+const cpuSample = 'echo ---cpu---; grep "^cpu " /proc/stat; echo ---cores---; grep -c "^cpu[0-9]" /proc/stat'
+const processRows = `echo ---process---; awk -v details=1 ${processSample} /etc/passwd /proc/[0-9]*/stat 2>/dev/null`
+
+export type ProcessSamplingState = { previous?: { cpu: string; processes: string; at: number } }
 
 function cpuTotals(output: Map<string, string>) {
   const cpu = (line: string | undefined) => line?.trim().split(/\s+/).slice(1, 9).map(Number) ?? []
@@ -111,11 +109,12 @@ function parseProcessRows(output: Map<string, string>): HostProcess[] {
     return record ? [[Number(record[1]), record[2]] as const] : []
   }))
   const paths = new Map((output.get('exes') ?? '').split('\n').flatMap(line => {
-    const record = /^(\d+)\t(.+)$/.exec(line)
+    const record = /^(\d+)\t(.+)$/.exec(line) ?? /^l\S*\s+.*? \/proc\/(\d+)\/exe -> (.+)$/.exec(line)
     return record ? [[Number(record[1]), record[2]] as const] : []
   }))
   const elapsed = cpuTotals(output)?.elapsed
   const cores = Number(output.get('cores')) || 1
+  const memoryTotal = Number(/^MemTotal:\s+(\d+)/m.exec(output.get('mem') ?? '')?.[1])
   return (output.get('process') ?? '').split('\n').flatMap(line => {
     const [id, started, ticks, user, memory, name] = line.split('\t')
     if (!/^\d+$/.test(id) || !started || !name) return []
@@ -123,7 +122,9 @@ function parseProcessRows(output: Map<string, string>): HostProcess[] {
     const prior = previous.get(`${id}:${started}`)
     const delta = prior === undefined ? NaN : Number(ticks) - prior
     const cpu = elapsed && delta >= 0 ? Math.round(delta / elapsed * cores * 1000) / 10 : undefined
-    return [{ pid, started, name, user: user || '—', memoryKiB: /^\d+$/.test(memory) ? Number(memory) : undefined,
+    const memoryKiB = /^\d+$/.test(memory) ? Number(memory) : undefined
+    const memoryPercent = memoryKiB !== undefined && memoryTotal > 0 ? memoryKiB * 100 / memoryTotal : undefined
+    return [{ pid, started, name, user: user || '—', memoryKiB, memoryPercent,
       cpu, command: commands.get(pid), executable: paths.get(pid) }]
   })
 }
@@ -179,7 +180,7 @@ export async function measureHost(client: Client, signal: AbortSignal, sampling:
     'echo ---load---; cat /proc/loadavg 2>/dev/null',
     'echo ---platform---; uname -s; uname -r; uname -m; uname -n; uname -v',
     "echo ---distribution---; sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null",
-    'echo ---cpuinfo---; head -n 80 /proc/cpuinfo 2>/dev/null', sampleCommands[0], sampleCommands[5],
+    'echo ---cpuinfo---; head -n 80 /proc/cpuinfo 2>/dev/null', cpuSample, processRows,
     'echo ---netend---; cat /proc/net/dev 2>/dev/null; echo ---clock---; cut -d " " -f 1 /proc/uptime 2>/dev/null',
   ].join('; '), signal, latency => { responseMs = latency })
   // df can block on an unavailable network mount while the other counters remain readable.
@@ -229,13 +230,27 @@ export async function measureHost(client: Client, signal: AbortSignal, sampling:
       frequency: frequency ? `${frequency} MHz` : undefined, cache: field('cache size'), bogomips: field('bogomips') } }
 }
 
-export async function readProcesses(client: Client, signal: AbortSignal) {
-  const command = [...sampleCommands,
+export async function readProcesses(client: Client, signal: AbortSignal, sampling: ProcessSamplingState) {
+  const at = performance.now()
+  const previous = sampling.previous && at - sampling.previous.at < 3000 ? sampling.previous : undefined
+  const command = [cpuSample,
+    ...(!previous ? [`echo ---ticks---; awk -v details=0 ${processSample} /proc/[0-9]*/stat 2>/dev/null`,
+      'sleep 0.15 2>/dev/null', 'echo ---cpuend---; grep "^cpu " /proc/stat'] : []),
+    processRows,
+    "echo ---mem---; grep '^MemTotal:' /proc/meminfo 2>/dev/null",
     'echo ---args---; (ps -ww -eo pid=,args= 2>/dev/null || ps w -o pid,args 2>/dev/null) | cut -c 1-1024',
-    'echo ---exes---; for file in /proc/[0-9]*/exe; do pid=${file#/proc/}; pid=${pid%/exe}; exe=$(readlink "$file" 2>/dev/null) && printf "%s\\t%s\\n" "$pid" "$exe"; done',
+    'echo ---exes---; LC_ALL=C QUOTING_STYLE=literal ls -ld /proc/[0-9]*/exe 2>/dev/null',
   ].join('; ')
-  const output = parseProcessRows(sections(await readRemote(client, command, signal)))
+  const snapshot = sections(await readRemote(client, command, signal))
+  const current = { cpu: snapshot.get('cpuend') ?? snapshot.get('cpu') ?? '', processes: snapshot.get('process') ?? '', at }
+  if (previous) {
+    snapshot.set('cpuend', current.cpu)
+    snapshot.set('cpu', previous.cpu)
+    snapshot.set('ticks', previous.processes)
+  }
+  const output = parseProcessRows(snapshot)
   if (!output.length) throw new Error('无法读取进程列表。此功能需要远端系统提供 Linux /proc。')
+  sampling.previous = current.cpu ? current : undefined
   return output
 }
 
@@ -269,9 +284,7 @@ const reports = {
     ['uptime', '运行时间与负载', 'uptime'], ['memory', '内存与交换空间', 'free -h || free'], ['disk', '文件系统', 'df -hP || df -k'],
   ],
   network: [
-    ['interfaces', '网卡与地址', 'ip -br address || ip address || ifconfig -a'],
-    ['traffic', '接口累计流量', 'cat /proc/net/dev'],
-    ['listen', '监听端口', 'ss -H -lntup || netstat -lntup || netstat -lntu'],
+    ['listen', '监听端口', networkSample],
   ],
   routes: [
     ['ipv4', 'IPv4 路由表', 'ip -4 route show table all || route -n'],
@@ -279,52 +292,88 @@ const reports = {
   ],
 } as const
 
-function netTable(text: string): DiagnosticSection {
-  const lines = text.split('\n').map(line => line.trim().split(/\s+/)).filter(parts => /^(tcp|udp)(6|[46])?$/.test(parts[0]))
-  const rows = lines.flatMap(([protocol, ...parts]) => {
-    const isNetstat = /^\d+$/.test(parts[0])
-    const local = parts[isNetstat ? 2 : 3]
-    if (!local) return []
-    const split = local.lastIndexOf(':')
-    const process = parts.slice(isNetstat ? (protocol.startsWith('tcp') ? 5 : 4) : 5).join(' ')
-    return [[protocol, local.slice(0, split), local.slice(split + 1), process || '—']]
+const routeTypes = new Set(['unicast', 'local', 'broadcast', 'multicast', 'throw', 'unreachable', 'prohibit', 'blackhole', 'nat', 'anycast'])
+const routeAddress = (value?: string) => value ? isIP(value.split(/[/%]/, 1)[0]) : 0
+
+function routeTable(title: string, text: string, ipv6: boolean): DiagnosticSection {
+  // ip prints extra nexthops on indented continuation lines when a route has multiple gateways.
+  const lines = text.replace(/\n[ \t]+(nexthop\b)/g, ' $1').split('\n')
+  const rows = lines.flatMap(line => {
+    const fields = line.trim().split(/\s+/)
+    const type = routeTypes.has(fields[0]) ? fields.shift() : undefined
+    const destination = fields.shift()
+    if (!destination || (destination !== 'default' && !routeAddress(destination))) return []
+    const [gateway, third, fourth, fifth] = fields
+    if (!ipv6 && routeAddress(gateway) === 4 && routeAddress(third) === 4 && /^\d+$/.test(fifth ?? '') && fields.length >= 7) {
+      const bits = third.split('.').map(part => Number(part).toString(2).padStart(8, '0')).join('')
+      const target = /^1*0*$/.test(bits) ? `${destination}/${bits.indexOf('0') === -1 ? 32 : bits.indexOf('0')}` : `${destination} / ${third}`
+      return [[target, gateway, fields[6], fifth, '—', fourth]]
+    }
+    if (ipv6 && routeAddress(gateway) === 6 && /^\d+$/.test(fourth ?? '') && fields.length >= 6) {
+      return [[destination, gateway, fields[5], fourth, '—', third]]
+    }
+    const values: Record<string, string> = {}
+    const attributes = type ? [type] : []
+    for (let i = 0; i < fields.length; i++) {
+      const name = fields[i]
+      if (name === 'nexthop') { attributes.push(...fields.slice(i)); break }
+      if (['via', 'dev', 'metric', 'table'].includes(name) && fields[i + 1] && !values[name]) {
+        if (name === 'via' && /^inet6?$/.test(fields[i + 1]) && fields[i + 2]) i++
+        values[name] = fields[++i]
+      } else attributes.push(name)
+    }
+    return [[destination, values.via ?? '—', values.dev ?? '—', values.metric ?? '—', values.table ?? '—', attributes.join(' ') || '—']]
   })
-  return rows.length ? { title: '监听端口', columns: ['协议', '监听地址', '端口', '进程 / PID'], rows } : { title: '监听端口', text }
+  return { title, columns: ['目的网络', '网关', '接口', '度量值', '路由表', '属性'], rows }
 }
 
 export async function diagnosticReport(client: Client, kind: Exclude<Diagnostic, 'trace'>, signal: AbortSignal) {
   const queries = reports[kind]
   const result = sections(await readRemote(client, queries.map(([id, , command]) => `echo ---${id}---; ( ${command} ) 2>/dev/null`).join('; '), signal))
   return queries.map(([id, title]) => {
-    const text = result.get(id) || '远程主机未返回数据。'
-    return id === 'listen' ? netTable(text) : { title, text }
+    const text = result.get(id) ?? ''
+    if (id === 'listen') return networkTable(text)
+    if (id === 'ipv4' || id === 'ipv6') return routeTable(title, text, id === 'ipv6')
+    return { title, text: text || '远程主机未返回数据。' }
   })
 }
 
 export async function traceRoute(host: string, signal: AbortSignal): Promise<DiagnosticSection[]> {
   const windows = process.platform === 'win32'
-  const program = windows ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tracert.exe') : 'traceroute'
-  const args = windows ? ['-d', '-h', '20', '-w', '750', host] : ['-n', '-m', '20', '-w', '1', ...(host.includes(':') ? ['-6'] : []), host]
+  const mac = process.platform === 'darwin'
+  const ipv6 = host.includes(':')
+  const program = windows ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tracert.exe') :
+    mac ? (ipv6 ? '/usr/sbin/traceroute6' : '/usr/sbin/traceroute') : 'traceroute'
+  const args = windows ? ['-d', '-h', '32', '-w', '750', host] : ['-n', '-m', '32', '-w', '1', ...(!mac && ipv6 ? ['-6'] : []), host]
   if (host.startsWith('-')) throw new Error('主机地址无效。')
-  const render = (output: string): DiagnosticSection[] => {
-    const rows = [...output.matchAll(/^\s*(\d+)\s+([^\r\n]+)$/gm)].map(([, hop, details]) => {
+  const render = async (output: string): Promise<DiagnosticSection[]> => {
+    const locations = new Map<string, Promise<string | undefined>>()
+    const locate = (address: string) => {
+      const existing = locations.get(address)
+      if (existing) return existing
+      const location = lookupIpLocation(address)
+      locations.set(address, location)
+      return location
+    }
+    const rows = await Promise.all([...output.matchAll(/^\s*(\d+)\s+([^\r\n]+)$/gm)].map(async ([, hop, details]) => {
       const tokens = details.split(/\s+/)
       const addresses = [...new Set(tokens.map(value => value.replace(/^\(|\)$/g, '')).filter(value => isIP(value)))]
       // Windows localizes the time unit. The numeric samples stay separate from addresses.
       const timings = windows ? tokens.flatMap(token => {
         const sample = /^(<?\d+(?:[.,]\d+)?)(?:ms)?$/i.exec(token)?.[1]
-        return sample ? [`${sample} ms`] : []
-      }) : [...details.matchAll(/(<?\s*\d+(?:\.\d+)?)\s*ms\b/g)].map(value => `${value[1].trim()} ms`)
+        return sample ? [sample] : []
+      }) : [...details.matchAll(/(<?\s*\d+(?:\.\d+)?)\s*ms\b/g)].map(value => value[1].replace(/\s/g, ''))
       const missed = details.split('*').length - 1
       const samples = timings.length + missed
-      return [hop, addresses.join(', ') || '*', timings.join('  ') || '—', samples ? `${Math.round(missed * 100 / samples)}%` : '—']
-    })
+      const location = [...new Set((await Promise.all(addresses.map(locate))).filter(Boolean))].join(' / ')
+      return [hop, addresses.join(', ') || '*', timings.join(' '), samples ? String(Math.round(missed * 100 / samples)) : '', location]
+    }))
     const title = `本机到 ${host} 的追踪`
-    return [rows.length ? { title, columns: ['跳数', 'IP 地址', '延迟', '丢包率'], rows }
+    return [rows.length ? { title, columns: ['', 'IP', '延迟ms', '丢包%', '位置'], rows }
       : { title, text: '路由追踪未返回跳点。' }]
   }
   try {
-    const { stdout } = await runLocal(program, args, { timeout: 55000, maxBuffer: 128 * 1024, windowsHide: true, signal })
+    const { stdout } = await runLocal(program, args, { timeout: 105000, maxBuffer: 128 * 1024, windowsHide: true, signal })
     return render(stdout)
   } catch (error) {
     const info = error as { code?: string; stdout?: string }

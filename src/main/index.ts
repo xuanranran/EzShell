@@ -1,20 +1,23 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, safeStorage, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, safeStorage, shell, type IpcMainEvent, type IpcMainInvokeEvent, type NativeImage } from 'electron'
 import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { z } from 'zod'
-import { diagnosticSchema, fileKindSchema, finalShellCredentials, hostSchema, localShellSchema, proxySchema, quickSchema, secretSchema, termiusCredentials, termiusHostInput, type Secret } from '../shared/api'
-import { fileMenu, processMenu, RemoteFileTools, terminalMenu } from './remote-file-tools'
+import { connectionIdentity, diagnosticSchema, fileKindSchema, fileOpenPreferencesSchema, permissionScopeSchema, finalShellCredentials, hostSchema, localShellSchema, proxySchema, quickSchema, secretSchema, termiusCredentials, termiusHostInput, type Secret, type Transfer } from '../shared/api'
+import { fileMenu, networkMenu, processMenu, RemoteFileTools, tabMenu, terminalMenu, transferMenu } from './remote-file-tools'
 import { pullFinalShell } from './finalshell-cloud'
 import { findFinalShellThemes } from './finalshell-themes'
 import { generatePrivateKey, publicIdentity, readPrivateKey } from './keys'
 import { availableShells } from './local-shells'
 import { Sessions } from './sessions'
-import { detectFinalShell, readBackup, readFinalShell, Store, writeAtomic } from './store'
+import { detectFinalShell, parseConnectionText, readBackup, readFinalShell, Store, writeAtomic } from './store'
 import { TermiusVault, type CloudKey } from './termius-vault'
 import { rendererSource } from './renderer-source'
-import { downloadName, localDirectory } from './desktop-files'
+import { downloadName, localDirectory, safeFileName, windowsFileTypeLabels } from './desktop-files'
 import { traceRoute } from './diagnostics'
+import { lookupHostRegistration } from './host-registration'
+import { EditorWindows } from './editor-windows'
 import { resumeTermius, termiusResumeSchema } from './termius-api'
 
 const rendererPath = path.join(__dirname, '../renderer/index.html')
@@ -30,7 +33,6 @@ const basename = z.string().min(1).max(255).refine(value => !/[\/\\\0]/.test(val
 const request = z.object({ id: uuid, hostId: uuid.optional(), termiusHostId: z.string().min(1).max(80).optional(), secret: secretSchema.optional(),
   rememberSecret: z.boolean().optional(), localShell: localShellSchema.optional(), cols, rows })
   .refine(value => !(value.hostId && value.termiusHostId))
-const fileEdit = z.object({ path: remotePath, text: z.string().max(1048576), version: z.string().regex(/^[a-f0-9]{64}$/) })
 const groupName = hostSchema.shape.group
 const folderName = hostSchema.shape.name.refine(value => !value.includes('/') && !value.includes('\\') && !/^[.]{1,2}$/.test(value))
 const libraryItem = z.discriminatedUnion('kind', [z.object({ kind: z.literal('host'), id: uuid }), z.object({ kind: z.literal('folder'), group: groupName })])
@@ -46,6 +48,20 @@ const libraryChange = z.discriminatedUnion('action', [
 let mainWindow: BrowserWindow | undefined
 let sessions: Sessions | undefined
 
+// Keep the old Chromium profile, workspace and OS-encrypted credentials in place on upgrade.
+const appData = app.getPath('appData')
+if (app.getPath('userData') === path.join(appData, app.getName())) {
+  const legacy = path.join(appData, 'Shell Workbench')
+  const portable = app.isPackaged && process.platform === 'win32' && process.env.PORTABLE_EXECUTABLE_DIR
+  if (portable) {
+    const profile = path.join(portable, 'EzShell Data')
+    mkdirSync(profile, { recursive: true })
+    app.setPath('userData', profile)
+  } else if (!existsSync(app.getPath('userData')) && existsSync(legacy)) {
+    app.setPath('userData', legacy)
+  }
+}
+
 async function protect(value: string) {
   if (!safeStorage.isEncryptionAvailable() || (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')) {
     throw new Error('系统密钥库不可用，无法保存凭据。')
@@ -57,14 +73,15 @@ if (!app.requestSingleInstanceLock()) app.quit()
 else {
   app.on('second-instance', () => {
     if (mainWindow?.isMinimized()) mainWindow.restore()
+    if (mainWindow && !mainWindow.isVisible()) mainWindow.show()
     mainWindow?.focus()
   })
   app.whenReady().then(start).catch(error => {
-    dialog.showErrorBox('Shell Workbench', error instanceof Error ? error.message : String(error))
+    dialog.showErrorBox('EzShell', error instanceof Error ? error.message : String(error))
     app.exit(1)
   })
   app.on('window-all-closed', () => app.quit())
-  app.on('before-quit', () => sessions?.closeAll())
+  app.on('will-quit', () => sessions?.closeAll())
 }
 
 async function start() {
@@ -78,9 +95,10 @@ async function start() {
   await store.load()
   mainWindow = new BrowserWindow({
     width: 1390, height: 860, minWidth: 970, minHeight: 610, backgroundColor: '#000000',
-    title: 'Shell Workbench',
+    title: 'EzShell',
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#161616', symbolColor: '#d8d8d8', height: 46 },
+    ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 12, y: 16 } } :
+      { titleBarOverlay: { color: '#161616', symbolColor: '#d8d8d8', height: 46 } }),
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'), sandbox: true, nodeIntegration: false, contextIsolation: true,
@@ -88,7 +106,8 @@ async function start() {
   })
   const window = mainWindow
   const windowAbort = new AbortController()
-  const defaultDownloads = path.join(app.getPath('desktop'), 'Workbench 下载')
+  const oldDownloads = path.join(app.getPath('desktop'), 'Workbench 下载')
+  const defaultDownloads = existsSync(oldDownloads) ? oldDownloads : path.join(app.getPath('desktop'), 'EzShell 下载')
   const downloadFolder = () => store.downloadFolder ?? defaultDownloads
   window.removeMenu()
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -131,6 +150,7 @@ async function start() {
     const decrypted = await safeStorage.decryptStringAsync(Buffer.from(encoded, 'base64'))
     return secretSchema.parse(JSON.parse(decrypted.result))
   }
+  const transferRecords = new Map<string, Transfer>()
   const trustRequests = new Map<string, (trust: boolean) => void>()
   const connections = new Sessions(
     store,
@@ -150,13 +170,31 @@ async function start() {
       send('hostTrust', { id, address: displayEndpoint([host.host, host.port]), fingerprint, previous, algorithm })
     }),
     event => send('session', event),
-    event => send('transfer', event),
+    event => {
+      if (!transferRecords.has(event.id) && transferRecords.size >= 100) {
+        const oldest = transferRecords.keys().next().value
+        if (oldest) transferRecords.delete(oldest)
+      }
+      transferRecords.set(event.id, event)
+      send('transfer', event)
+    },
     async id => {
       const encrypted = store.proxySecret(id)
       return encrypted ? (await safeStorage.decryptStringAsync(Buffer.from(encrypted, 'base64'))).result : undefined
     },
   )
   sessions = connections
+  let hiddenForEditors = false
+  const editors = new EditorWindows(connections, () => {
+    if (hiddenForEditors && !window.isDestroyed()) window.close()
+  })
+  window.on('show', () => { hiddenForEditors = false })
+  window.on('close', event => {
+    if (!editors.hasOpenWindows()) return
+    event.preventDefault()
+    hiddenForEditors = true
+    window.hide()
+  })
   const remoteFiles = new RemoteFileTools(window, connections, path.join(app.getPath('userData'), 'external-editor.json'), app.getPath('temp'))
   window.once('closed', () => { void remoteFiles.dispose() })
   const isRenderer = (event: IpcMainInvokeEvent | IpcMainEvent) =>
@@ -181,6 +219,15 @@ async function start() {
   handle('answerHostTrust', z.tuple([uuid, z.boolean()]), (id, trusted) => { trustRequests.get(id)?.(trusted) })
   const cloudId = z.string().min(1).max(80)
   const cloudKind = z.enum(['host', 'key', 'fingerprint'])
+  const termiusEmail = termiusCredentials.shape.email.optional()
+  const checkTermiusAccount = (expectedEmail?: string) => {
+    const account = termius.accountId
+    if (!account) throw new Error('请先登录 Termius。')
+    if (expectedEmail && termius.accountEmail?.toLowerCase() !== expectedEmail.toLowerCase()) {
+      throw new Error('Termius 登录账号已变化，请确认后重试。')
+    }
+    return account
+  }
   const endpointSchema = z.tuple([sshHost, remotePort])
   const displayEndpoint = ([host, port]: z.infer<typeof endpointSchema>) => port === 22 ? host : `[${host}]:${port}`
   const localKeyForCloud = async (keyPath: string, name: string, passphrase?: string): Promise<CloudKey> => {
@@ -219,9 +266,8 @@ async function start() {
     try { return [{ id, label: displayEndpoint(endpointSchema.parse(JSON.parse(id))) }] }
     catch { return [] }
   }))
-  handle('termiusCopyIn', z.tuple([cloudKind, z.string().min(1).max(512), z.string().max(4096).optional()]), async (kind, id, passphrase) => {
-    const account = termius.accountId
-    if (!account) throw new Error('请先登录 Termius。')
+  handle('termiusCopyIn', z.tuple([cloudKind, z.string().min(1).max(512), z.string().max(4096).optional(), termiusEmail]), async (kind, id, passphrase, expectedEmail) => {
+    const account = checkTermiusAccount(expectedEmail)
     if (kind === 'fingerprint') {
       const endpoint = endpointSchema.parse(JSON.parse(id))
       const key = store.hostPublicKey(id)
@@ -238,9 +284,10 @@ async function start() {
     const keyPath = host.auth === 'key' ? host.keyId ? store.key(host.keyId).path : host.keyPath : undefined
     if (host.auth === 'key' && !keyPath) throw new Error('此连接还没有可复制的本地私钥。')
     const key = keyPath ? await localKeyForCloud(keyPath, host.name, secret.passphrase) : undefined
-    return termius.saveHost({ ...host, password: secret.password }, key, account)
+    return termius.saveHost({ ...host, password: secret.password }, key, account, !!expectedEmail)
   })
-  handle('termiusCopyOut', z.tuple([cloudKind, cloudId]), async (kind, id) => {
+  handle('termiusCopyOut', z.tuple([cloudKind, cloudId, groupName.optional(), termiusEmail]), async (kind, id, destination, expectedEmail) => {
+    checkTermiusAccount(expectedEmail)
     if (kind === 'fingerprint') {
       const { hosts, key, fingerprint } = termius.localFingerprint(id)
       if (!fingerprint) throw new Error('此 Termius 主机指纹缺少可验证的公钥。')
@@ -253,10 +300,14 @@ async function start() {
     }
     if (kind === 'key') { await copyKeyToLocal(termius.localKey(id)); return }
     const host = termius.localHost(id)
-    const input = hostSchema.parse({ ...host, id: undefined, auth: host.key ? 'key' : host.password ? 'password' : 'agent' })
+    if (destination !== undefined && !store.hasLibraryGroup(destination)) throw new Error('目标文件夹已不存在。')
+    if (!host.username.trim()) throw new Error('请先在 Termius 中为该连接填写 SSH 用户名。')
+    const input = hostSchema.parse({ ...host, id: undefined, group: destination ?? host.group,
+      auth: host.key ? 'key' : host.password ? 'password' : 'agent' })
+    if (destination !== undefined && store.workspace.hosts.some(existing => connectionIdentity(existing) === connectionIdentity(input))) return
     const secret = host.password || host.key?.passphrase ? await protect(JSON.stringify({ password: host.password, passphrase: host.key?.passphrase })) : undefined
     const keyId = host.key ? await copyKeyToLocal(host.key) : undefined
-    await store.saveHost({ ...input, keyId }, secret)
+    await store.saveHost({ ...input, keyId }, secret, destination !== undefined)
   })
   handle('resources', empty, () => store.resources)
   handle('localShells', empty, availableShells)
@@ -313,7 +364,7 @@ async function start() {
     detectedPaths = new Set(sources.map(source => source.path))
     return sources
   })
-  handle('importWorkspace', z.tuple([z.enum(['folder', 'backup']), z.string().max(4096).optional()]), async (kind, detectedPath) => {
+  handle('importWorkspace', z.tuple([z.enum(['folder', 'backup']), z.string().max(4096).optional(), groupName.optional()]), async (kind, detectedPath, destination) => {
     const isFinalShell = kind === 'folder'
     if (detectedPath && (!isFinalShell || !detectedPaths.has(detectedPath))) throw new Error('请重新检测导入来源。')
     const selected = detectedPath ?? (await dialog.showOpenDialog(window, isFinalShell
@@ -322,16 +373,26 @@ async function start() {
     if (!selected) return null
     const imported = isFinalShell ? await readFinalShell(selected) : { backup: await readBackup(selected), invalid: 0 }
     if (isFinalShell && !imported.backup.hosts.length) throw new Error('此目录没有可导入的 FinalShell SSH 连接。')
-    const merged = await store.merge(imported.backup, isFinalShell)
+    const merged = await store.merge(imported.backup, isFinalShell, destination)
     return { added: merged.added, skipped: merged.skipped + imported.invalid, name: path.basename(selected),
       needsCredential: isFinalShell ? store.missingFinalShellCredentials(imported.backup.hosts) : undefined }
   })
+  handle('importConnectionText', z.tuple([z.string().trim().min(1).max(200000), groupName.optional()]), async (text, destination) => {
+    const { backup, invalid } = parseConnectionText(text)
+    if (!backup.hosts.length) throw new Error('没有检测到可导入的 SSH 地址。')
+    const result = await store.merge(backup, true, destination)
+    return { added: result.added, skipped: result.skipped + invalid, name: '文本',
+      needsCredential: store.missingFinalShellCredentials(backup.hosts) }
+  })
   handle('exportWorkspace', z.tuple([libraryItem.optional()]), async item => {
+    const snapshot = store.exportConnections(item)
+    const label = item?.kind === 'host' ? snapshot.hosts[0].name : item?.group.split(' / ').at(-1)
+    const defaultPath = label ? safeFileName(label.replace(/\.json$/i, ''), 'connection') + '.json' : 'ezshell-backup.json'
     const result = await dialog.showSaveDialog(window, {
-      defaultPath: 'shell-workbench-backup.json', filters: [{ name: 'JSON', extensions: ['json'] }],
+      title: item ? '导出所选项目' : '导出连接备份', defaultPath, filters: [{ name: 'JSON', extensions: ['json'] }],
     })
     if (result.canceled || !result.filePath) return false
-    await writeAtomic(result.filePath, { format: 'shell-workbench', version: 1, ...store.exportConnections(item) })
+    await writeAtomic(result.filePath, { format: 'shell-workbench', version: 1, ...snapshot })
     return true
   })
   handle('openVendor', empty, () => shell.openExternal('https://www.hostbuf.com/t/1081.html'))
@@ -373,6 +434,8 @@ async function start() {
   handle('closeSession', id, value => connections.close(value))
   handle('readTerminalClipboard', empty, async () => (await clipboard.readText()).slice(0, 1024 * 1024))
   handle('writeTerminalClipboard', z.tuple([z.string().max(1024 * 1024)]), text => clipboard.writeText(text))
+  handle('networkMenu', z.tuple([z.boolean(), z.boolean()]), (...args) => networkMenu(window, ...args))
+  handle('tabMenu', z.tuple([z.boolean(), z.boolean(), z.boolean(), z.boolean(), z.boolean()]), (...args) => tabMenu(window, ...args))
   handle('terminalMenu', z.tuple([z.boolean(), z.boolean()]), (...args) => terminalMenu(window, ...args))
   handle('toggleFullScreen', empty, () => {
     const next = !window.isFullScreen()
@@ -383,16 +446,20 @@ async function start() {
   listen('resize', z.tuple([uuid, cols, rows]), (value, width, height) => connections.resize(value, width, height))
   handle('directory', z.tuple([uuid, z.union([remotePath, z.literal('')])]), (...args) => connections.directory(...args))
   const completionPath = z.string().max(4096).refine(value => !value.includes('\0'))
-  handle('completePath', z.tuple([uuid, completionPath, completionPath, remotePath.optional()]), (...args) => connections.completePath(...args))
-  handle('readFile', at, (...args) => connections.readFile(...args))
-  handle('writeFile', z.tuple([uuid, fileEdit]), (...args) => connections.writeFile(...args))
+  handle('completePath', z.tuple([uuid, completionPath, completionPath, remotePath.optional(), z.boolean().optional(), z.boolean().optional()]), (...args) => connections.completePath(...args))
+  handle('openEditor', at, (session, remote) => editors.open(session, remote, windowAbort.signal))
   handle('mkdir', z.tuple([uuid, remotePath, basename]), (...args) => connections.mkdir(...args))
   handle('rename', z.tuple([uuid, remotePath, basename, basename]), (...args) => connections.rename(...args))
   handle('removeFile', z.tuple([uuid, remotePath, z.boolean()]), (...args) => connections.removeFile(...args))
-  handle('removeTree', at, (...args) => connections.removeTree(...args))
+  handle('removeTree', z.tuple([uuid, z.union([remotePath, z.array(remotePath).min(1)])]), (...args) => connections.removeTree(...args))
   handle('createFile', z.tuple([uuid, remotePath, basename]), (...args) => connections.createFile(...args))
-  handle('chmod', z.tuple([uuid, remotePath, z.number().int().min(0).max(0o7777)]), (...args) => connections.chmod(...args))
-  handle('fileMenu', z.tuple([fileKindSchema.optional()]), value => fileMenu(window, value))
+  const permissionMode = z.number().int().min(0).max(0o7777)
+  handle('chmod', z.tuple([uuid, remotePath, permissionMode, permissionScopeSchema.optional(), permissionMode.optional()]),
+    (...args) => connections.chmod(...args))
+  const fileMenuSelection = z.object({ count: z.number().int().min(0).max(10000), exportable: z.boolean(), paste: z.boolean() })
+  handle('fileMenu', z.tuple([fileKindSchema.optional(), z.boolean().optional(), fileOpenPreferencesSchema.optional(), fileMenuSelection.optional()]), (...args) => fileMenu(window, ...args))
+  const remotePaths = z.array(remotePath).min(1).max(50)
+  handle('moveRemoteFiles', z.tuple([uuid, z.array(remotePath).min(1).max(500), remotePath]), (...args) => connections.moveFiles(...args))
   handle('copyRemotePath', z.tuple([remotePath]), value => clipboard.writeText(value))
   handle('processMenu', z.tuple([z.boolean(), z.boolean()]), (...args) => processMenu(window, ...args))
   handle('copyProcessText', z.tuple([z.string().max(8192)]), value => clipboard.writeText(value))
@@ -414,17 +481,44 @@ async function start() {
     return localDirectory(target)
   })
   const fileIcons = new Map<string, Promise<string | undefined>>()
+  const typeLabels = new Map<string, string>()
+  const iconObjects = new Map<string, Promise<string>>()
   let iconFolder: Promise<string> | undefined
-  handle('fileTypeIcon', z.tuple([z.string().regex(/^(?:folder|generic|\.[a-z0-9_-]{1,12})$/)]), type => {
+  const extension = z.string().regex(/^\.[a-z0-9_-]{1,12}$/)
+  function typeObject(type: string) {
+    const cached = iconObjects.get(type)
+    if (cached) return cached
+    const object = (async () => {
+      const folder = await (iconFolder ??= mkdtemp(path.join(app.getPath('temp'), 'workbench-icons-')))
+      const file = path.join(folder, 'file' + type)
+      await writeFile(file, '', { flag: 'wx' })
+      return file
+    })()
+    iconObjects.set(type, object)
+    return object
+  }
+  let typeLookup = Promise.resolve()
+  handle('fileTypeLabels', z.tuple([z.array(extension).max(40)]), async types => {
+    if (process.platform !== 'win32') return {}
+    const lookup = typeLookup.then(async () => {
+      const missing = [...new Set(types)].filter(type => !typeLabels.has(type)).slice(0, Math.max(0, 128 - typeLabels.size))
+      const files = await Promise.all(missing.map(typeObject))
+      try {
+        const result = await windowsFileTypeLabels(files)
+        for (const type of missing) typeLabels.set(type, result[type] ?? '')
+      } catch { /* Keep deterministic extension names available when Shell metadata is unavailable. */ }
+    })
+    typeLookup = lookup.catch(() => {})
+    await lookup
+    return Object.fromEntries(types.flatMap(type => typeLabels.get(type) ? [[type, typeLabels.get(type)!]] : []))
+  })
+  handle('fileTypeIcon', z.tuple([extension]), type => {
     if (process.platform !== 'win32') return undefined
     const cached = fileIcons.get(type)
     if (cached) return cached
     if (fileIcons.size >= 128) return undefined
     const query = (async () => {
-      const directory = await (iconFolder ??= mkdtemp(path.join(app.getPath('temp'), 'workbench-icons-')))
-      const object = type === 'folder' ? directory : path.join(directory, 'file' + (type === 'generic' ? '' : type))
-      if (type !== 'folder') await writeFile(object, '', { flag: 'wx' })
-      const icon = await app.getFileIcon(object, { size: 'small' })
+      const icon = await app.getFileIcon(await typeObject(type), { size: 'small' })
       return icon.isEmpty() ? undefined : icon.toDataURL()
     })().catch(() => undefined)
     fileIcons.set(type, query)
@@ -432,7 +526,7 @@ async function start() {
   })
   window.once('closed', () => {
     const directory = iconFolder
-    if (directory) void Promise.allSettled(fileIcons.values()).then(() => directory).then(folder =>
+    if (directory) void Promise.allSettled([...fileIcons.values(), typeLookup]).then(() => directory).then(folder =>
       rm(folder, { recursive: true, force: true })).catch(() => {})
   })
   handle('revealLocal', z.tuple([localPath]), async target => {
@@ -442,13 +536,48 @@ async function start() {
       if (error) throw new Error('无法在系统文件管理器中打开目录。')
     } else shell.showItemInFolder(target)
   })
+  handle('transferMenu', z.tuple([uuid.optional()]), async value => {
+    const transfer = value ? transferRecords.get(value) : undefined
+    const action = await transferMenu(window, { retry: !!transfer && connections.canRetryTransfer(transfer.id),
+      downloaded: !!transfer?.destination && transfer.status === 'done', removable: !!transfer && transfer.status !== 'running',
+      canClear: [...transferRecords.values()].some(item => item.status !== 'running') })
+    if (action === 'remove' || action === 'clear') for (const [id, item] of transferRecords) {
+      if (item.status === 'running' || (action === 'remove' && id !== value)) continue
+      transferRecords.delete(id)
+      connections.forgetTransfer(id)
+    }
+    return action
+  })
+  handle('retryTransfer', id, async value => {
+    const retried = await connections.retryTransfer(value, confirmOverwrite)
+    if (retried) transferRecords.delete(value)
+    return retried
+  })
+  handle('openTransfer', z.tuple([uuid, z.boolean()]), async (value, reveal) => {
+    const transfer = transferRecords.get(value)
+    if (transfer?.status !== 'done' || !transfer.destination || !(await stat(transfer.destination)).isFile()) {
+      throw new Error('下载文件已不可用。')
+    }
+    if (reveal) shell.showItemInFolder(transfer.destination)
+    else {
+      const error = await shell.openPath(transfer.destination)
+      if (error) throw new Error('无法打开已下载的文件。')
+    }
+  })
   handle('downloadFolder', empty, downloadFolder)
   handle('setDownloadFolder', z.tuple([localPath.nullable()]), async target => {
     if (target && !(await stat(target)).isDirectory()) throw new Error('请选择有效的本机目录。')
     await store.setDownloadFolder(target ?? undefined)
     return downloadFolder()
   })
-  handle('upload', z.tuple([uuid, remotePath, z.array(localPath).min(1).max(50).optional()]), async (value, parent, files) => {
+  async function confirmOverwrite(name: string) {
+    const confirm = await dialog.showMessageBox(window, {
+      type: 'warning', message: '覆盖远程文件 ' + name + '？', buttons: ['跳过', '覆盖'],
+      defaultId: 0, cancelId: 0, noLink: true,
+    })
+    return confirm.response === 1
+  }
+  handle('upload', z.tuple([uuid, remotePath, z.array(localPath).min(1).max(50).optional(), z.literal('drop').optional()]), async (value, parent, files, source) => {
     const sources = files ?? (await dialog.showOpenDialog(window, { title: '上传文件', properties: ['openFile'] })).filePaths
     if (!sources.length) return false
     const directory = await connections.directory(value, parent)
@@ -457,18 +586,63 @@ async function start() {
     for (const local of sources) {
       if (!(await stat(local)).isFile()) throw new Error('请选择普通文件上传。')
       const name = basename.parse(path.basename(local))
-      if (present.has(name)) {
-        const confirm = await dialog.showMessageBox(window, {
-          type: 'warning', message: `覆盖远程文件 ${name}？`, buttons: ['跳过', '覆盖'],
-          defaultId: 0, cancelId: 0, noLink: true,
-        })
-        if (confirm.response !== 1) continue
-      }
-      await connections.transfer(value, local, path.posix.join(directory.path, name), true)
+      const overwrite = present.has(name)
+      if (overwrite && source !== 'drop' && !(await confirmOverwrite(name))) continue
+      await connections.transfer(value, local, path.posix.join(directory.path, name), true, overwrite)
       present.add(name)
       uploaded = true
     }
     return uploaded
+  })
+  handle('replaceDroppedFile', z.tuple([uuid, remotePath, localPath]), async (value, remote, local) => {
+    if (!(await stat(local)).isFile()) throw new Error('请拖入一个普通文件。')
+    await connections.transfer(value, local, remote, true, true)
+    return true
+  })
+  const exports = new Map<string, { directory: string; files: string[]; icon: NativeImage; expires: NodeJS.Timeout }>()
+  let preparations = 0
+  function clearExport(token: string) {
+    const staged = exports.get(token)
+    if (!staged) return
+    clearTimeout(staged.expires)
+    exports.delete(token)
+    void rm(staged.directory, { recursive: true, force: true }).catch(() => {})
+  }
+  window.once('closed', () => { for (const token of exports.keys()) clearExport(token) })
+  handle('prepareFileDrag', z.tuple([uuid, remotePaths]), async (value, paths) => {
+    if (preparations >= 2 || preparations + exports.size >= 24) throw new Error('拖出任务较多，请稍后再试。')
+    preparations++
+    let directory: string | undefined
+    try {
+      directory = await mkdtemp(path.join(app.getPath('temp'), 'workbench-drag-'))
+      const files: string[] = []
+      for (const remote of new Set(paths)) {
+        const folder = path.join(directory, String(files.length))
+        await mkdir(folder)
+        const local = path.join(folder, downloadName(remote))
+        await connections.stageRemoteFile(value, remote, local)
+        files.push(local)
+      }
+      windowAbort.signal.throwIfAborted()
+      let icon = await app.getFileIcon(files[0], { size: 'normal' })
+      if (icon.isEmpty()) icon = await app.getFileIcon(process.execPath, { size: 'normal' })
+      windowAbort.signal.throwIfAborted()
+      const token = randomUUID()
+      const expires = setTimeout(() => clearExport(token), 30 * 60_000)
+      exports.set(token, { directory, files, icon, expires })
+      directory = undefined
+      return token
+    } finally {
+      preparations--
+      if (directory) await rm(directory, { recursive: true, force: true }).catch(() => {})
+    }
+  })
+  listen('startFileDrag', id, token => {
+    const staged = exports.get(token)
+    if (staged) {
+      staged.expires.refresh()
+      window.webContents.startDrag({ file: staged.files[0], files: staged.files, icon: staged.icon })
+    }
   })
   handle('download', at, async (value, remote) => {
     const target = downloadFolder()
@@ -483,6 +657,7 @@ async function start() {
     return true
   })
   handle('traceHost', z.tuple([sshHost]), host => traceRoute(host, windowAbort.signal))
+  handle('hostRegistration', z.tuple([sshHost]), host => lookupHostRegistration(host, windowAbort.signal))
   handle('measureDownload', id, value => connections.measureDownload(value))
   handle('stats', id, value => connections.stats(value))
   handle('processes', id, value => connections.processes(value))

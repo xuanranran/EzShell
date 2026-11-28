@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { ArrowDownToLine, CloudUpload, LogOut, Plus, RefreshCw, Trash2 } from 'lucide-react'
-import type { Host, Resources, TermiusHostInput, TermiusItemKind, TermiusView } from '../shared/api'
+import type { Host, LibraryItem, Resources, TermiusHost, TermiusHostInput, TermiusItemKind, TermiusView } from '../shared/api'
 import { Modal } from './app'
 import { cleanError } from './terminal'
 
@@ -9,9 +9,12 @@ const none: TermiusView = { hosts: [], keys: [], fingerprints: [] }
 const labels: Record<TermiusItemKind, string> = { host: '连接', key: 'SSH 密钥', fingerprint: '主机指纹' }
 const initialHost: TermiusHostInput = { name: '', host: '', port: 22, username: '', group: '' }
 type Selection = { kind: TermiusItemKind; id: string; label: string; revision?: string }
+export type TermiusTransfer = { direction: 'to'; source: LibraryItem; label: string } |
+  { direction: 'from'; group: string; hostId?: string }
 
-export function TermiusDialog({ hosts, resources, onClose, onCopied, onConnect }: {
+export function TermiusDialog({ hosts, resources, transfer, onTransferred, onClose, onCopied, onConnect }: {
   hosts: Host[]; resources: Resources; onClose(): void; onCopied(): Promise<unknown>;
+  transfer?: TermiusTransfer; onTransferred?(count: number): void;
   onConnect?(host: TermiusView['hosts'][number]): void
 }) {
   const [view, setView] = useState(none)
@@ -57,7 +60,9 @@ export function TermiusDialog({ hosts, resources, onClose, onCopied, onConnect }
       onClick={() => setConfirm(selection)}><Trash2 size={15} /></button>
   </span>
 
-  return <Modal title={view.email ? 'Termius · 个人 Vault' : '登录 Termius'} onClose={onClose} wide={!!view.email}>
+  const transferTitle = transfer?.direction === 'to' ? '复制到 Termius' : '从 Termius 导入'
+  return <Modal title={view.email ? transfer ? transferTitle : 'Termius · 个人 Vault' : '登录 Termius'}
+    onClose={() => { if (!busy || !transfer) onClose() }} wide={!!view.email && !transfer}>
     {!loaded ? <p className="muted">正在读取 Termius 状态…</p> : !view.email ?
       <form onSubmit={event => {
         event.preventDefault()
@@ -74,7 +79,8 @@ export function TermiusDialog({ hosts, resources, onClose, onCopied, onConnect }
         <div className="dialog-actions"><button disabled={busy} className="accent-button" data-vault-action={needsVault ? 'initialize' : 'login'}>
           {busy ? '正在连接…' : needsVault ? '初始化个人 Vault' : '登录并读取 Vault'}
         </button></div>
-      </form> : <>
+    </form> : transfer ? <TermiusTransferPanel key={view.email} transfer={transfer} email={view.email} local={hosts} remote={view.hosts}
+      busy={busy} execute={execute} onClose={onClose} onCopied={onCopied} onTransferred={onTransferred} /> : <>
       <div className="termius-toolbar">
         <div><strong>{view.email}</strong><span className="muted">{view.refreshed ? '上次同步 ' + new Date(view.refreshed).toLocaleTimeString('zh-CN') : '等待同步'}</span></div>
         <button className="icon-button" title="立即同步" disabled={busy} onClick={() => void execute(async () => { setView(await api().termiusRefresh()) })}><RefreshCw size={16} /></button>
@@ -155,4 +161,74 @@ export function TermiusDialog({ hosts, resources, onClose, onCopied, onConnect }
     </>}
     {message && <p className="muted" role="status">{message}</p>}
   </Modal>
+}
+
+function TermiusTransferPanel({ transfer, email, local, remote, busy, execute, onClose, onCopied, onTransferred }: {
+  transfer: TermiusTransfer; email: string; local: Host[]; remote: TermiusHost[]; busy: boolean
+  execute(task: () => Promise<unknown>): Promise<void>; onClose(): void; onCopied(): Promise<unknown>; onTransferred?(count: number): void
+}) {
+  const sending = transfer.direction === 'to'
+  const candidates = sending ? local.filter(host => {
+    const source = transfer.source
+    return source.kind === 'host' ? host.id === source.id :
+      !source.group || host.group === source.group || host.group.startsWith(source.group + ' / ')
+  }) : remote.filter(host => !transfer.hostId || host.id === transfer.hostId)
+  const [selected, setSelected] = useState(() => new Set(candidates.length === 1 || sending ? candidates.map(host => host.id) : []))
+  const [completed, setCompleted] = useState(() => new Set<string>())
+  const [failures, setFailures] = useState<string[]>([])
+  const remaining = candidates.filter(host => !completed.has(host.id))
+  const chosen = remaining.filter(host => selected.has(host.id))
+  const allSelected = remaining.length > 0 && chosen.length === remaining.length
+  const folder = sending ? transfer.label : transfer.group || '默认文件夹'
+
+  async function send() {
+    setFailures([])
+    const errors: string[] = []
+    let count = completed.size
+    for (const host of chosen) {
+      try {
+        if (transfer.direction === 'to') await api().termiusCopyIn('host', host.id, undefined, email)
+        else await api().termiusCopyOut('host', host.id, transfer.group, email)
+        setCompleted(previous => new Set(previous).add(host.id))
+        count++
+      } catch (error) { errors.push(`${host.name}：${cleanError(error)}`) }
+    }
+    setFailures(errors)
+    if (!sending && count > completed.size) await onCopied()
+    if (!errors.length) onTransferred?.(count)
+  }
+
+  return <form className="termius-transfer" onSubmit={event => { event.preventDefault(); if (chosen.length) void execute(send) }}>
+    <p className="termius-transfer-path">{sending ? folder : email} <span aria-hidden="true">→</span> {sending ? email : folder}</p>
+    {sending && <p className="muted">连接关联的已保存密码和软件私钥会一同复制到这个 Termius 个人 Vault。</p>}
+    {candidates.length ? <>
+      <label className="termius-transfer-choice">
+        <input type="checkbox" checked={allSelected} disabled={busy || !remaining.length}
+          onChange={event => setSelected(new Set(event.target.checked ? remaining.map(host => host.id) : []))} />全选
+      </label>
+      <div className="termius-transfer-list">
+        {candidates.map(host => <label className="termius-transfer-choice" key={host.id}>
+          <input type="checkbox" checked={selected.has(host.id) || completed.has(host.id)} disabled={busy || completed.has(host.id)}
+            onChange={event => {
+              const checked = event.target.checked
+              setSelected(previous => {
+                const next = new Set(previous)
+                if (checked) next.add(host.id)
+                else next.delete(host.id)
+                return next
+              })
+            }} />
+          <span><strong>{host.name}</strong><small>{host.group && host.group + ' · '}{host.username && host.username + '@'}{host.host}:{host.port}</small></span>
+          {completed.has(host.id) && <small>已处理</small>}
+        </label>)}
+      </div>
+    </> : <p className="muted">这里没有可选的 SSH 连接。</p>}
+    {failures.length > 0 && <ul className="termius-transfer-errors field-error" role="alert">{failures.map((error, index) => <li key={index}>{error}</li>)}</ul>}
+    <div className="dialog-actions">
+      <button type="button" className="muted-button" onClick={onClose} disabled={busy}>关闭</button>
+      <button className="accent-button" disabled={busy || !chosen.length}>
+        {busy ? '正在传输…' : sending ? `复制到 Termius（${chosen.length}）` : `导入（${chosen.length}）`}
+      </button>
+    </div>
+  </form>
 }

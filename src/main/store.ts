@@ -2,22 +2,48 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, realpath, rename, rm, writeFile, readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { z } from 'zod'
-import { type Host, type HostInput, type ImportSource, type KeyProfile, type LibraryChange, type LibraryItem, type LibraryView, type ProxyInput, type ProxyProfile, type QuickInput, type Resources, type Workspace, hostSchema, quickSchema } from '../shared/api'
+import { type Host, type HostInput, type ImportSource, type KeyProfile, type LibraryChange, type LibraryItem, type LibraryView, type ProxyInput, type ProxyProfile, type QuickInput, type Resources, type Workspace, connectionIdentity, hostSchema, quickSchema } from '../shared/api'
 
 type Removed = { id: string; name: string; hosts: Host[]; groups: string[] }
 type State = Workspace & Resources & { fingerprints: Record<string, string>; hostPublicKeys: Record<string, string>; secrets: Record<string, string>; proxySecrets: Record<string, string>; groups: string[]; trash: Removed[]; downloadFolder?: string }
 const fresh = (): State => ({ hosts: [], commands: [], history: [], keys: [], proxies: [], fingerprints: {}, hostPublicKeys: {}, secrets: {}, proxySecrets: {}, groups: [], trash: [] })
 const nested = (group: string, root: string) => group === root || group.startsWith(root + ' / ')
+const hasGroup = (state: State, group: string) => !group || state.groups.some(value => nested(value, group)) ||
+  state.hosts.some(host => nested(host.group, group))
 const childGroup = (parent: string, name: string) => hostSchema.shape.group.parse([parent, name].filter(Boolean).join(' / '))
 const libraryView = (state: State): LibraryView => ({ groups: state.groups, trash: state.trash.map(({ id, name, hosts }) => ({ id, name, count: hosts.length })) })
+const bareCommandName = /^[\p{L}\p{N}_][\p{L}\p{M}\p{N}_.-]*$/u
+const keepHistoryCommand = (command: string) => {
+  const value = command.trim()
+  return value !== '' && !bareCommandName.test(value)
+}
 const backupSchema = z.object({
   format: z.literal('shell-workbench'),
   version: z.literal(1),
   hosts: z.array(hostSchema).max(10000),
   commands: z.array(quickSchema).max(2000),
   history: z.array(z.string().max(8192)).max(500),
+  groups: z.array(hostSchema.shape.group.min(1)).max(10000).optional(),
 })
 export type Backup = z.infer<typeof backupSchema>
+
+export function parseConnectionText(text: string): { backup: Backup; invalid: number } {
+  const hosts: HostInput[] = []
+  let invalid = 0
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line || line.startsWith('#')) continue
+    const match = /^(?:ssh\s+(?:-p\s+(\d{1,5})\s+)?)?([^@\s]+)@(\[[^\]]+\]|[^:\s]+)(?::(\d{1,5}))?$/.exec(line)
+    if (!match || (match[1] && match[4])) { invalid++; continue }
+    const [, optionPort, username, address, suffixPort] = match
+    const host = address.replace(/^\[(.*)\]$/, '$1')
+    const parsed = hostSchema.safeParse({ name: username + '@' + host, host, username,
+      port: Number(optionPort ?? suffixPort ?? 22), group: '', auth: 'password' })
+    if (parsed.success) hosts.push(parsed.data)
+    else invalid++
+  }
+  return { backup: { format: 'shell-workbench', version: 1, hosts, commands: [], history: [] }, invalid }
+}
 
 export class Store {
   private state = fresh()
@@ -36,7 +62,7 @@ export class Store {
 
   get workspace(): Workspace {
     const { hosts, commands, history } = this.state
-    return { hosts, commands, history }
+    return { hosts, commands, history: history.filter(keepHistoryCommand) }
   }
 
   get resources(): Resources {
@@ -45,13 +71,19 @@ export class Store {
   }
 
   get library() { return libraryView(this.state) }
+  hasLibraryGroup(group: string) { return hasGroup(this.state, group) }
   get downloadFolder() { return this.state.downloadFolder }
   setDownloadFolder(folder?: string) { return this.update(next => { next.downloadFolder = folder }) }
 
-  exportConnections(item?: LibraryItem): Workspace {
-    if (!item) return this.workspace
-    const hosts = item.kind === 'host' ? [this.host(item.id)] : this.state.hosts.filter(host => !item.group || nested(host.group, item.group))
-    return { hosts, commands: [], history: [] }
+  exportConnections(item?: LibraryItem): Workspace & Pick<Backup, 'groups'> {
+    if (!item) return { ...this.workspace, groups: this.state.groups }
+    if (item.kind === 'host') return { hosts: [this.host(item.id)], commands: [], history: [] }
+    const { group } = item
+    if (!group) return { hosts: this.state.hosts, commands: [], history: [], groups: this.state.groups }
+    const hosts = this.state.hosts.filter(host => nested(host.group, group))
+    const groups = this.state.groups.filter(value => nested(value, group))
+    if (!hosts.length && !groups.length) throw new Error('找不到该文件夹。')
+    return { hosts, commands: [], history: [], groups: [...new Set([group, ...groups])] }
   }
 
   rememberHostSecret(expected: Host, previous: string | undefined, secret: string) {
@@ -142,8 +174,14 @@ export class Store {
     return result
   }
 
-  saveHost(input: HostInput, secret?: string) {
+  saveHost(input: HostInput, secret?: string, importIntoFolder = false) {
     return this.update(next => {
+      if (importIntoFolder) {
+        if (!hasGroup(next, input.group)) throw new Error('目标文件夹已不存在。')
+        const identity = connectionIdentity(input)
+        const existing = next.hosts.find(host => connectionIdentity(host) === identity)
+        if (existing) return existing
+      }
       const host = { ...input, id: input.id ?? randomUUID() }
       if (host.jumpId === host.id) throw new Error('跳板机不能是该连接本身。')
       if (host.jumpId && !next.hosts.some(item => item.id === host.jumpId)) throw new Error('找不到所选跳板机。')
@@ -168,6 +206,7 @@ export class Store {
   changeLibrary(change: LibraryChange) {
     return this.update(next => {
       const groups = () => [...new Set([...next.groups, ...next.hosts.map(host => host.group)])]
+      if ((change.action === 'folder' || change.action === 'paste') && !hasGroup(next, change.parent)) throw new Error('目标文件夹已不存在。')
       if (change.action === 'folder') {
         const group = childGroup(change.parent, change.name)
         if (groups().some(existing => nested(existing, group))) throw new Error('此文件夹已经存在。')
@@ -273,37 +312,41 @@ export class Store {
     return this.update(next => { next.commands = next.commands.filter(command => command.id !== id) })
   }
 
-  record(command: string) {
-    return this.update(next => { next.history = [command, ...next.history.filter(item => item !== command)].slice(0, 500) })
+  async record(command: string) {
+    if (!keepHistoryCommand(command)) return
+    const value = command.trim()
+    await this.update(next => { next.history = [value, ...next.history.filter(item => item !== value)].slice(0, 500) })
   }
 
-  merge(backup: Backup, defaultFolder = false) {
+  merge(backup: Backup, defaultFolder = false, destination?: string) {
     return this.update(next => {
-      const endpoint = ({ host, port, username, group, name }: HostInput) =>
-        JSON.stringify([host.toLowerCase(), port, username, defaultFolder ? '' : group, name])
-      const existing = new Map(next.hosts.map(item => [endpoint(item), item.id]))
+      if (destination !== undefined && !hasGroup(next, destination)) throw new Error('目标文件夹已不存在。')
+      const target = (group: string) => defaultFolder ? destination ?? '' : childGroup(destination ?? '', group)
+      const existing = new Map(next.hosts.map(item => [connectionIdentity(item), item.id]))
       const ids = new Map<string, string>()
       const added: Host[] = []
       for (const input of backup.hosts) {
-        const old = existing.get(endpoint(input))
+        const group = target(input.group)
+        const old = existing.get(connectionIdentity({ ...input, group }))
         if (old) {
           if (input.id) ids.set(input.id, old)
           continue
         }
         const { keyId: _keyId, proxyId: _proxyId, ...profile } = input
-        const host = { ...profile, group: defaultFolder ? '' : profile.group, id: randomUUID() }
+        const host = { ...profile, group, id: randomUUID() }
         if (input.id) ids.set(input.id, host.id)
-        existing.set(endpoint(input), host.id)
+        existing.set(connectionIdentity(host), host.id)
         added.push(host)
       }
       next.hosts.push(...added.map(item => ({ ...item, jumpId: item.jumpId ? ids.get(item.jumpId) : undefined })))
+      if (!defaultFolder && backup.groups?.length) next.groups = [...new Set([...next.groups, ...backup.groups.map(target)])]
       const commandCount = next.commands.length
       for (const command of backup.commands) {
         if (!next.commands.some(item => item.name === command.name && item.command === command.command)) {
           next.commands.push({ ...command, id: randomUUID() })
         }
       }
-      next.history = [...new Set([...next.history, ...backup.history])].slice(0, 500)
+      next.history = [...new Set([...next.history, ...backup.history.filter(keepHistoryCommand)])].slice(0, 500)
       return { added: added.length, skipped: backup.hosts.length - added.length, commandsAdded: next.commands.length - commandCount }
     })
   }
