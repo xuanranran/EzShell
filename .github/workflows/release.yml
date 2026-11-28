@@ -38,6 +38,7 @@ jobs:
           - macOS 13 或更新版本可使用 DMG。Intel 芯片 Mac 下载 `x64`，Apple 芯片 Mac 下载 `arm64`。
           - macOS 包使用临时签名，未通过 Apple 公证。
           - Termius 个人 Vault 同步使用 EzShell 自带的登录和加密实现，各平台均可独立运行。
+          - 修复 Electron 运行时缺少 Termius 登录所需加密算法导致的启动错误。
           EOF
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
             --title "EzShell $version" --notes-file "$RUNNER_TEMP/ezshell-release-notes.md"
@@ -90,6 +91,52 @@ jobs:
       - run: npm run package:${{ matrix.task }} -- --${{ matrix.arch }}
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Verify Termius crypto in Electron
+        shell: bash
+        env:
+          PACKAGE_ARCH: ${{ matrix.arch }}
+        run: |
+          node <<'NODE'
+          const assert = require('node:assert/strict')
+          const { spawnSync } = require('node:child_process')
+          const { readdirSync } = require('node:fs')
+          const { basename, dirname, join, resolve } = require('node:path')
+          const mac = process.platform === 'darwin'
+          let executable = require('electron')
+          let main = resolve('dist/main')
+          if (process.arch === process.env.PACKAGE_ARCH) {
+            const packaged = readdirSync('release', { recursive: true }).find(file => mac
+              ? file.endsWith(join('EzShell.app', 'Contents', 'MacOS', 'EzShell'))
+              : basename(file) === 'EzShell.exe')
+            assert.ok(packaged, 'Packaged Electron executable is missing')
+            executable = resolve('release', packaged)
+            main = resolve(dirname(executable), mac ? '../Resources/app.asar/dist/main' : 'resources/app.asar/dist/main')
+          }
+          async function verify() {
+            const assert = require('node:assert/strict')
+            const path = require('node:path')
+            const { deriveTermiusKey } = require(path.join(process.argv[1], 'termius-crypto.js'))
+            const { startTermiusSrp } = require(path.join(process.argv[1], 'termius-srp.js'))
+            const password = 'ezshell-crypto-smoke'
+            const salt = Buffer.alloc(16, 7)
+            const worker = startTermiusSrp()
+            try {
+              await worker.ready
+              const key = await deriveTermiusKey(Buffer.from(password), salt)
+              assert.equal(key.toString('hex'), 'f67660247003fe39cec2a37b732c5c9c6a20418fdf90af8e0fed15cc90a7017b')
+              key.fill(0)
+              const proof = await worker.prepare('synthetic', password, salt, '02')
+              assert.match(proof.publicValue, /^[0-9A-F]{2,2048}$/)
+              assert.match(proof.proof, /^[0-9A-F]{128}$/)
+              await assert.rejects(worker.sessionKey('0'.repeat(128), salt), /Termius 服务端证明校验失败/)
+            } finally { worker.close() }
+          }
+          const result = spawnSync(executable, ['-e', `(${verify})().catch(error => { console.error(error); process.exitCode = 1 })`, main], {
+            env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'inherit', timeout: 120000,
+          })
+          if (result.error) throw result.error
+          assert.equal(result.status, 0)
+          NODE
       - name: Verify Windows package architecture and editions
         if: matrix.platform == 'windows'
         shell: pwsh

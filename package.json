@@ -1,7 +1,7 @@
 {
   "name": "ezshell",
   "productName": "EzShell",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Local-first desktop workbench for SSH, terminal sessions and SFTP.",
   "author": "EzShell contributors",
   "repository": "github:xuanranran/EzShell",
@@ -31,6 +31,7 @@
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.2",
     "@lezer/highlight": "^1.2.5",
+    "@noble/hashes": "1.8.0",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-search": "^0.16.0",
     "@xterm/xterm": "^6.0.0",

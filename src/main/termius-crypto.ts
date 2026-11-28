@@ -1,4 +1,5 @@
-import { argon2, createCipheriv, createDecipheriv, createHmac, pbkdf2Sync, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHmac, pbkdf2Sync, randomBytes, timingSafeEqual } from 'node:crypto'
+import { argon2idAsync } from '@noble/hashes/argon2'
 import nacl from 'tweetnacl'
 
 export type Cryptor = { encrypt(input: Buffer): Buffer; decrypt(input: Buffer): Buffer | null; close(): void }
@@ -40,10 +41,8 @@ export function termiusKeyPairBox({ publicKey, privateKey }: KeyPair): Cryptor {
 export async function deriveTermiusKey(input: Buffer, salt: Buffer): Promise<Buffer> {
   try {
     if (salt.length !== 16) throw new Error('Termius 密钥盐值长度无效。')
-    return await new Promise<Buffer>((resolve, reject) => {
-      argon2('argon2id', { message: input, nonce: salt, parallelism: 1, tagLength: 32, memory: 65536, passes: 2 },
-        (error, result) => error ? reject(error) : resolve(result))
-    })
+    const key = await argon2idAsync(input, salt, { p: 1, dkLen: 32, m: 65536, t: 2 })
+    return Buffer.from(key.buffer, key.byteOffset, key.byteLength)
   } finally { input.fill(0) }
 }
 

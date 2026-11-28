@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { decryptTermius, encryptTermius, legacyTermius, legacyTermiusKeys, sealTermius, termiusKeyPair, termiusKeyPairBox,
   termiusPasswordBox, termiusSecretBox, type Cryptor } from './termius-crypto'
 import { readPersonalKeyRecord } from './termius-key-record'
-import { prepareTermiusSrp } from './termius-srp'
+import { startTermiusSrp } from './termius-srp'
 
 const origin = 'https://api.termius.com'
 const version = '10.4.1'
@@ -119,28 +119,29 @@ async function srpLogin(credentials: TermiusLogin, deviceId: string) {
     autoConnect: false, path: '/socket.io/grpc-proxy', transports: ['websocket'],
     reconnection: false, multiplex: false, timeout: 12000,
   })
+  const session = startTermiusSrp()
   try {
+    await session.ready
     await exchange(socket, 'connect', 13000, () => { socket.connect() })
     const initial = await exchange(socket, 'initialResponse', 25000, () => socket.emit('initialRequest', {
       email: credentials.email, otp_token: credentials.otp, device: { ...deviceInfo(deviceId), mobile_type: 3 },
     }))
     const challenge = challengeSchema.parse(normalizeKeys(initial))
-    const session = await prepareTermiusSrp(challenge.identifier, credentials.password, Buffer.from(challenge.salt, 'base64'), challenge.public_data)
+    const proof = await session.prepare(challenge.identifier, credentials.password, Buffer.from(challenge.salt, 'base64'), challenge.public_data)
+    const response = normalizeKeys(await exchange(socket, 'finalResponse', 25000, () => socket.emit('finalRequest', {
+      public_data: proof.publicValue, proof: proof.proof,
+    })))
+    const final = z.object({ proof: z.string().min(1).max(4096), session_salt: base64 }).parse(response)
+    const saltedKey = await session.sessionKey(final.proof, Buffer.from(final.session_salt, 'base64'))
+    const box = termiusSecretBox(saltedKey)
+    saltedKey.fill(0)
     try {
-      const response = normalizeKeys(await exchange(socket, 'finalResponse', 25000, () => socket.emit('finalRequest', {
-        public_data: session.publicValue, proof: session.proof,
-      })))
-      const final = z.object({ proof: z.string().min(1).max(4096), session_salt: base64 }).parse(response)
-      const saltedKey = await session.sessionKey(final.proof, Buffer.from(final.session_salt, 'base64'))
-      const box = termiusSecretBox(saltedKey)
-      saltedKey.fill(0)
-      try {
-        const reply = loginReply.parse(response)
-        reply.credentials.token = tokenSchema.parse(decryptTermius(box, reply.credentials.token).toString('utf8'))
-        return reply
-      } finally { box.close() }
-    } finally { session.close() }
+      const reply = loginReply.parse(response)
+      reply.credentials.token = tokenSchema.parse(decryptTermius(box, reply.credentials.token).toString('utf8'))
+      return reply
+    } finally { box.close() }
   } finally {
+    session.close()
     socket.close()
   }
 }
