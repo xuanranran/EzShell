@@ -36,6 +36,8 @@ xattr -dr com.apple.quarantine "/Applications/EzShell.app" && open "/Application
 - **Linux 主机监控** · 查看 CPU、内存、磁盘、进程和网络连接。路由追踪显示每一跳的 IP、往返延迟和探测丢包率。
 - **终端设置** · 支持 ANSI 配色、按键和鼠标动作配置。服务器 Shell 可以使用系统默认值，也可指定 Bash、Zsh、Fish、sh 或 ash。
 
+Windows 和 macOS 可直接把远程文件拖到资源管理器或 Finder 的目标文件夹，一次最多 50 个普通文件。放下后才开始下载，单击、选中和拖动悬停不会预先缓存文件内容。按住 Shift 拖动可在远程目录之间移动文件；远程文件夹仍使用应用内拖动或打包下载。
+
 ## 导入、同步与备份
 
 **FinalShell** · 在连接管理器中选择导入，可检测本机配置，也可选择 FinalShell 的安装目录或 `conn` 目录。顶栏的「FinalShell 云同步」使用用户名和密码登录，通过同步密码在本机解密云端备份，读取 SSH 连接、分组、快捷命令和命令历史。[FinalShell 云同步说明](https://www.hostbuf.com/t/1081.html)

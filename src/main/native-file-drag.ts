@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { createServer, type ServerResponse } from 'node:http'
 import path from 'node:path'
@@ -6,6 +6,42 @@ import { app, type BrowserWindow } from 'electron'
 import type { Sessions } from './sessions'
 
 export type DragFile = { remote: string; name: string; size: number; modified: number }
+
+const windowsHelpers = new WeakMap<BrowserWindow, () => ChildProcessWithoutNullStreams>()
+const resourcesFolder = () => app.isPackaged ? process.resourcesPath : path.resolve(__dirname, '../..', 'release')
+
+/** Warm only the OS process, without opening SFTP or reading any remote file. */
+export function prepareNativeFileDrag(window: BrowserWindow, signal: AbortSignal) {
+  if (process.platform !== 'win32' || windowsHelpers.has(window)) return
+  const children = new Set<ChildProcessWithoutNullStreams>()
+  let spare: ChildProcessWithoutNullStreams | undefined
+  const warm = () => {
+    const child = spawn(path.join(resourcesFolder(), 'native-drag', 'EzShell.FileDrag.exe'), [], {
+      windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    children.add(child)
+    child.stdin.on('error', () => {})
+    child.stdout.resume()
+    child.stderr.resume()
+    child.on('error', () => { children.delete(child); if (spare === child) spare = undefined })
+    child.once('exit', () => { children.delete(child); if (spare === child) spare = undefined })
+    return child
+  }
+  windowsHelpers.set(window, () => {
+    signal.throwIfAborted()
+    const child = spare ?? warm()
+    spare = warm() // Keep the next gesture ready while this copy continues.
+    return child
+  })
+  const stop = () => {
+    windowsHelpers.delete(window)
+    for (const child of children) child.kill()
+    children.clear()
+  }
+  signal.addEventListener('abort', stop, { once: true })
+  if (signal.aborted) stop()
+  else spare = warm()
+}
 
 /**
  * The native drop target asks for these streams only after accepting a drop.
@@ -72,14 +108,13 @@ export async function startNativeFileDrag(window: BrowserWindow, sessions: Sessi
       name: file.name, size: file.size, modified: file.modified,
       url: 'http://127.0.0.1:' + address.port + '/' + ticket + '/' + index,
     }))
-    const resources = app.isPackaged ? process.resourcesPath : path.resolve(__dirname, '../..', 'release')
+    const resources = resourcesFolder()
     if (process.platform === 'win32') {
-      const helper = path.join(resources, 'native-drag', 'EzShell.FileDrag.exe')
-      const child = spawn(helper, [], { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] })
+      const take = windowsHelpers.get(window)
+      if (!take) throw new Error('原生文件拖放组件尚未准备好。')
+      const child = take()
       const stop = () => child.kill()
       signal.addEventListener('abort', stop, { once: true })
-      child.stdin.on('error', () => {})
-      child.stderr.resume()
       try {
         await new Promise<void>((resolve, reject) => {
           child.once('error', reject)

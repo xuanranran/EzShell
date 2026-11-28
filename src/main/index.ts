@@ -20,7 +20,7 @@ import { lookupHostRegistration } from './host-registration'
 import { EditorWindows } from './editor-windows'
 import { resumeTermius, termiusResumeSchema } from './termius-api'
 import { appUpdateTarget, checkAppUpdate, readAppUpdateNotes, releasesPage } from './app-updates'
-import { startNativeFileDrag } from './native-file-drag'
+import { prepareNativeFileDrag, startNativeFileDrag } from './native-file-drag'
 import { clearWindowsUpdate, downloadWindowsUpdate, launchWindowsUpdate } from './windows-updates'
 
 const rendererPath = path.join(__dirname, '../renderer/index.html')
@@ -107,6 +107,7 @@ async function start() {
   })
   const window = mainWindow
   const windowAbort = new AbortController()
+  prepareNativeFileDrag(window, windowAbort.signal)
   const defaultDownloads = path.join(app.getPath('desktop'), 'Zsdownload')
   const downloadFolder = () => store.downloadFolder ?? defaultDownloads
   window.removeMenu()
