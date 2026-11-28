@@ -132,8 +132,10 @@ export interface DesktopApi {
   platform: NodeJS.Platform
   appUpdateVersion(): Promise<string | null>
   checkAppUpdate(): Promise<AppUpdate | null>
+  appUpdateNotes(): Promise<string[]>
   openAppUpdates(): Promise<void>
-  installMacUpdate(): Promise<void>
+  installAppUpdate(): Promise<void>
+  onAppUpdateProgress(listener: (percent: number) => void): () => void
   workspace(): Promise<Workspace>
   saveHost(host: HostInput, secret?: Secret): Promise<Host>
   removeHost(id: string): Promise<void>

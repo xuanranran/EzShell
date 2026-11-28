@@ -6,8 +6,14 @@ const api: DesktopApi = {
   platform: process.platform,
   appUpdateVersion: () => invoke('appUpdateVersion'),
   checkAppUpdate: () => invoke('checkAppUpdate'),
+  appUpdateNotes: () => invoke('appUpdateNotes'),
   openAppUpdates: () => invoke('openAppUpdates'),
-  installMacUpdate: () => invoke('installMacUpdate'),
+  installAppUpdate: () => invoke('installAppUpdate'),
+  onAppUpdateProgress: listener => {
+    const callback = (_: unknown, percent: number) => listener(percent)
+    ipcRenderer.on('workbench:appUpdateProgress', callback)
+    return () => { ipcRenderer.removeListener('workbench:appUpdateProgress', callback) }
+  },
   workspace: () => invoke('workspace'),
   saveHost: (...args) => invoke('saveHost', ...args),
   removeHost: id => invoke('removeHost', id),

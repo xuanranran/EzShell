@@ -24,10 +24,9 @@ xattr -dr com.apple.quarantine "/Applications/EzShell.app" && open "/Application
 
 ### 检查更新
 
-Windows 安装版和 macOS 版启动时检查 GitHub Releases，发现适用于当前平台和架构的稳定新版时，顶栏会显示「有新版本」。
+Windows 安装版和 macOS 版启动时检查 GitHub Releases。发现适合当前平台和架构的稳定新版时会弹出提示，点击「立即更新」即可下载、校验、安装并重启。也可以在「工作台设置 → 检查更新」手动打开。
 
-- macOS 需先手动安装 v0.5.3 或更新版本。以后点击「有新版本」或「工作台设置 → 检查更新」，打开 Mac 更新器即可下载、验证、安装并重启。通过更新器完成升级无需再输入 `xattr`。
-- Windows 安装版可打开发布页下载安装。Windows 便携版没有更新检查入口。
+macOS 通过 Sparkle 完成应用内升级，升级完成后无需再输入 `xattr`。Windows 便携版没有更新检查入口。
 
 ## 当前功能
 

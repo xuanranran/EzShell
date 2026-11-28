@@ -595,6 +595,12 @@ button.desktop-file-row:hover, button.desktop-file-row.selected { background: #3
 .modal::backdrop { background: #000a }
 .modal-title { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; gap: 12px }
 .modal-title h2 { font-size: 17px }
+.modal.app-update-dialog { width: min(610px, calc(100vw - 48px)) }
+.app-update-dialog progress { width: 100%; height: 8px; accent-color: var(--accent) }
+.app-update-notes { max-height: 240px; overflow: auto; margin: 16px 0 }
+.app-update-notes ul { margin: 7px 0; padding-inline-start: 22px }
+.app-update-notes li { margin-block: 5px; overflow-wrap: anywhere }
+.app-update-notes summary { cursor: pointer; color: var(--accent) }
 .modal p { margin: 8px 0 }
 .modal form > label { margin-bottom: 9px }
 .import-sources { border: 1px solid #424242; border-radius: 7px; padding: 8px; display: grid; gap: 5px; min-width: 0 }

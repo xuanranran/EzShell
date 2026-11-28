@@ -240,6 +240,9 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$bundle/Contents/Info.plist")" = \
             "https://github.com/xuanranran/EzShell/releases/latest/download/sparkle-macos-${{ matrix.arch }}.xml"
           resources="$PWD/$bundle/Contents/Resources"
+          ELECTRON_RUN_AS_NODE=1 "$bundle/Contents/MacOS/EzShell" -e \
+            'require("node:assert/strict").equal(typeof require(process.argv[1]).install, "function")' \
+            "$resources/ezshell-sparkle.node"
           test -x "$resources/app.asar.unpacked/node_modules/node-pty/prebuilds/darwin-${{ matrix.arch }}/spawn-helper"
           ELECTRON_RUN_AS_NODE=1 "$bundle/Contents/MacOS/EzShell" -e '
             const assert = require("node:assert/strict")
@@ -326,14 +329,58 @@ jobs:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
     needs: package
-    runs-on: ubuntu-latest
+    runs-on: macos-15
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Publish the packages and Sparkle appcasts
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Sign Windows update manifests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          test "$GITHUB_REF_NAME" = "v$version"
+          gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets' > "$RUNNER_TEMP/ezshell-assets.json"
+          for arch in x64 arm64; do
+            installer="EzShell-$version-windows-$arch-setup.exe"
+            payload="$RUNNER_TEMP/$installer.payload"
+            manifest="$RUNNER_TEMP/$installer.update.json"
+            node - "$installer" "$RUNNER_TEMP/ezshell-assets.json" <<'NODE' > "$payload"
+          const { readFileSync } = require('node:fs')
+          const [installer, file] = process.argv.slice(2)
+          const asset = JSON.parse(readFileSync(file, 'utf8')).find(asset => asset.name === installer)
+          if (asset?.state !== 'uploaded' || !Number.isSafeInteger(asset.size) || asset.size <= 0 ||
+              asset.size > 1024 ** 3 || !/^sha256:[a-f0-9]{64}$/.test(asset.digest ?? '')) {
+            throw new Error('Missing checksum for ' + installer)
+          }
+          process.stdout.write(JSON.stringify([installer, asset.size, asset.digest.slice('sha256:'.length)]))
+          NODE
+            export UPDATE_SIGNATURE="$(printf '%s\n' "$SPARKLE_PRIVATE_KEY" | npm exec --offline -- electron-sparkle sign-update -p --ed-key-file - "$payload")"
+            node - "$payload" <<'NODE' > "$manifest"
+          const { createPublicKey, verify } = require('node:crypto')
+          const { readFileSync } = require('node:fs')
+          const payload = readFileSync(process.argv[2])
+          const signature = process.env.UPDATE_SIGNATURE
+          const key = createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519',
+            x: Buffer.from(process.env.SPARKLE_PUBLIC_KEY, 'base64').toString('base64url') }, format: 'jwk' })
+          if (!/^[A-Za-z0-9+/]{86}==$/.test(signature) || !verify(null, payload, key, Buffer.from(signature, 'base64'))) {
+            throw new Error('Invalid Windows update signature')
+          }
+          const [, size, sha256] = JSON.parse(payload.toString('utf8'))
+          process.stdout.write(JSON.stringify({ size, sha256, signature }))
+          NODE
+            gh release upload "$GITHUB_REF_NAME" "$manifest" --clobber
+          done
+      - name: Publish the packages and update metadata
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -343,6 +390,7 @@ jobs:
           assets=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')
           for arch in x64 arm64; do
             grep -Fxq "EzShell-$version-windows-$arch-setup.exe" <<< "$assets"
+            grep -Fxq "EzShell-$version-windows-$arch-setup.exe.update.json" <<< "$assets"
             grep -Fxq "EzShell-$version-windows-$arch-portable.exe" <<< "$assets"
             grep -Fxq "EzShell-$version-macos-$arch.dmg" <<< "$assets"
             grep -Fxq "sparkle-macos-$arch.xml" <<< "$assets"

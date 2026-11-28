@@ -54,3 +54,17 @@ export async function checkAppUpdate(
   }
   return { version, installer }
 }
+
+export async function readAppUpdateNotes(version: string, signal: AbortSignal): Promise<string[]> {
+  if (!versionPattern.test(version)) return []
+  const tag = 'v' + version
+  const response = await net.fetch('https://api.github.com/repos/xuanranran/EzShell/releases/tags/' + tag,
+    { signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]), credentials: 'omit' })
+  if (!response.ok) return []
+  const release = await response.json() as { tag_name?: unknown; body?: unknown } | null
+  if (release?.tag_name !== tag || typeof release.body !== 'string') return []
+  return release.body.slice(0, 64 * 1024).split('\n')
+    .filter(line => line.startsWith('- '))
+    .map(line => line.slice(2).replace(/^\[[a-f0-9]+\]\(https:\/\/github\.com\/[^ )]+\)\s+/, '').trim().slice(0, 500))
+    .filter(Boolean).slice(0, 50)
+}

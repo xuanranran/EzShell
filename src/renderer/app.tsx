@@ -64,6 +64,10 @@ export function App() {
   const recorded = useRef(new Set<string>())
   const [termius, setTermius] = useState<TermiusView>()
   const [updates, setUpdates] = useState<UpdateStatus>()
+  const [updateNotes, setUpdateNotes] = useState<string[]>([])
+  const [updateProgress, setUpdateProgress] = useState<number>()
+  const [installError, setInstallError] = useState('')
+  const promptedUpdate = useRef<string | undefined>(undefined)
   const [sources, setSources] = useState<ImportSource[]>()
   const [dialog, setDialog] = useState<DialogState>()
   const [connectionClip, setConnectionClip] = useState<ConnectionClipboard>()
@@ -111,11 +115,22 @@ export function App() {
   const returnToManager = () => setDialog(dialog?.fromManager ? { kind: 'connections' } : undefined)
 
   async function refreshAppUpdate(version: string) {
+    setInstallError('')
     setUpdates(previous => ({ version, checking: true, available: previous?.available }))
     try {
       setUpdates({ version, available: await api().checkAppUpdate() })
     } catch (error) {
       setUpdates(previous => ({ version, available: previous?.available, error: cleanError(error) }))
+    }
+  }
+
+  async function installAppUpdate() {
+    setInstallError('')
+    setUpdateProgress(0)
+    try { await api().installAppUpdate() }
+    catch (error) {
+      setInstallError(cleanError(error))
+      setUpdateProgress(undefined)
     }
   }
 
@@ -172,6 +187,7 @@ export function App() {
     void detect()
     let updated = false
     const unsubscribeTermius = api().onTermius(view => { updated = true; setTermius(view) })
+    const unsubscribeUpdate = api().onAppUpdateProgress(setUpdateProgress)
     const unsubscribeTransfer = api().onTransfer(event => setTransfers(previous => {
       const index = previous.findIndex(item => item.id === event.id)
       return index < 0 ? [event, ...previous].slice(0, 100) : previous.map(item => item.id === event.id ? event : item)
@@ -188,8 +204,22 @@ export function App() {
         if (event.message) message(event.message)
       }
     })
-    return () => { updated = true; unsubscribeTermius(); unsubscribeSession(); unsubscribeTransfer(); unsubscribeTrust(); unsubscribeTrustClosed() }
+    return () => { updated = true; unsubscribeTermius(); unsubscribeSession(); unsubscribeTransfer(); unsubscribeTrust(); unsubscribeTrustClosed(); unsubscribeUpdate() }
   }, [])
+  const availableVersion = updates?.available?.version
+  useEffect(() => {
+    if (!availableVersion || dialog || trustRequests.length || promptedUpdate.current === availableVersion) return
+    promptedUpdate.current = availableVersion
+    if (localStorage.getItem('skip-app-update') !== availableVersion) setDialog({ kind: 'updates' })
+  }, [availableVersion, dialog, trustRequests.length])
+  const showingUpdates = dialog?.kind === 'updates'
+  useEffect(() => {
+    setUpdateNotes([])
+    if (!showingUpdates || !availableVersion) return
+    let current = true
+    void api().appUpdateNotes().then(notes => { if (current) setUpdateNotes(notes) }).catch(() => {})
+    return () => { current = false }
+  }, [showingUpdates, availableVersion])
   useEffect(() => {
     const open = pages.filter(isTerminal)
     const newlyConnected = open.filter(item => item.status === 'ready' && recentId(item) && !recorded.current.has(item.id))
@@ -718,18 +748,43 @@ export function App() {
         <button className="accent-button" onClick={() => setDialog(undefined)}>完成</button>
       </div>
     </Modal>}
-    {dialog?.kind === 'updates' && updates && <Modal title="应用更新"
+    {dialog?.kind === 'updates' && updates && <Modal className="app-update-dialog"
+      title={availableVersion ? '检测到新版本 v' + availableVersion : '应用更新'} busy={updateProgress !== undefined}
       onClose={() => setDialog(dialog.fromSettings ? { kind: 'settings' } : undefined)}>
-      <p className="muted">当前版本 v{updates.version}</p>
-      <p role="status">{updates.checking ? '正在检查更新…' : updates.error ??
-        (updates.available ? `EzShell v${updates.available.version} 可用。` : '已是最新版本。')}</p>
-      {updates.available && <p className="muted mono">{updates.available.installer}</p>}
+      <p className="muted">当前版本 v{updates.version}{availableVersion && <> → v{availableVersion}</>}</p>
+      {updateProgress !== undefined ? <>
+        <p role="status">{updateProgress === 100 ? '正在校验并安装更新，EzShell 将自动重启…' : '正在下载更新… ' + updateProgress + '%'}</p>
+        <progress aria-label="更新下载进度" max={100} value={updateProgress} />
+      </> : <>
+        {(updates.checking || updates.error || !availableVersion) &&
+          <p role="status">{updates.checking ? '正在检查更新…' : updates.error ?? '已是最新版本。'}</p>}
+        {installError && <p role="alert" className="field-error">{installError}</p>}
+        {updateNotes.length > 0 && <div className="app-update-notes">
+          <strong>更新内容</strong>
+          <ul>{updateNotes.slice(0, 5).map((note, index) => <li key={index}>{note}</li>)}</ul>
+          {updateNotes.length > 5 && <details>
+            <summary>展开其余 {updateNotes.length - 5} 条</summary>
+            <ul>{updateNotes.slice(5).map((note, index) => <li key={index}>{note}</li>)}</ul>
+          </details>}
+        </div>}
+        {availableVersion && <p className="muted">安装时会断开当前终端和文件传输，完成后自动重启 EzShell。</p>}
+      </>}
       <div className="dialog-actions">
-        <button className="muted-button" disabled={updates.checking} onClick={() => void refreshAppUpdate(updates.version)}>重新检查</button>
-        {api().platform === 'darwin' && <button className="accent-button"
-          onClick={() => void api().installMacUpdate().catch(message)}>打开 Mac 更新器</button>}
-        {(updates.available || updates.error) && <button className={api().platform === 'darwin' ? 'muted-button' : 'accent-button'}
-          onClick={() => void api().openAppUpdates().catch(message)}>打开 GitHub Releases</button>}
+        {updateProgress === undefined && (availableVersion ? <>
+          <button className="muted-button" onClick={() => void api().openAppUpdates().catch(message)}>完整更新日志</button>
+          <button className="muted-button" onClick={() => {
+            localStorage.setItem('skip-app-update', availableVersion)
+            setDialog(dialog.fromSettings ? { kind: 'settings' } : undefined)
+          }}>跳过此版本</button>
+          <button className="muted-button" onClick={() => setDialog(dialog.fromSettings ? { kind: 'settings' } : undefined)}>稍后</button>
+          <button className="accent-button" disabled={updates.checking} onClick={() => void installAppUpdate()}>
+            <Download size={16} /> 立即更新
+          </button>
+        </> : <>
+          <button className="muted-button" disabled={updates.checking} onClick={() => void refreshAppUpdate(updates.version)}>重新检查</button>
+          {(updates.available || updates.error) && <button className="muted-button"
+            onClick={() => void api().openAppUpdates().catch(message)}>打开 GitHub Releases</button>}
+        </>)}
       </div>
     </Modal>}
     {dialog?.kind === 'shortcuts' && <ShortcutDialog bindings={bindings} onClose={() => setDialog({ kind: 'settings' })}
@@ -838,15 +893,18 @@ function statusLabel(status: Tab['status']) {
   return { opening: '连接中', ready: '已连接', closed: '已结束', error: '连接失败' }[status]
 }
 
-export function Modal({ title, onClose, children, wide, className }: { title: string; onClose(): void; children: ReactNode; wide?: boolean; className?: string }) {
+export function Modal({ title, onClose, children, wide, className, busy }: {
+  title: string; onClose(): void; children: ReactNode; wide?: boolean; className?: string; busy?: boolean
+}) {
   const element = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     const dialog = element.current
     dialog?.showModal()
     dialog?.querySelector<HTMLElement>('[data-initial-focus]')?.focus()
   }, [])
-  return <dialog ref={element} className={['modal', wide && 'wide', className].filter(Boolean).join(' ')} onCancel={event => { event.preventDefault(); onClose() }}>
-    <div className="modal-title"><h2>{title}</h2><button className="icon-button" title="关闭" onClick={onClose}><X size={17} /></button></div>
+  return <dialog ref={element} className={['modal', wide && 'wide', className].filter(Boolean).join(' ')}
+    onCancel={event => { event.preventDefault(); if (!busy) onClose() }}>
+    <div className="modal-title"><h2>{title}</h2><button className="icon-button" title="关闭" disabled={busy} onClick={onClose}><X size={17} /></button></div>
     {children}
   </dialog>
 }

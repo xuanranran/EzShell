@@ -19,7 +19,8 @@ import { traceRoute } from './diagnostics'
 import { lookupHostRegistration } from './host-registration'
 import { EditorWindows } from './editor-windows'
 import { resumeTermius, termiusResumeSchema } from './termius-api'
-import { appUpdateTarget, checkAppUpdate, releasesPage } from './app-updates'
+import { appUpdateTarget, checkAppUpdate, readAppUpdateNotes, releasesPage } from './app-updates'
+import { clearWindowsUpdate, downloadWindowsUpdate, launchWindowsUpdate } from './windows-updates'
 
 const rendererPath = path.join(__dirname, '../renderer/index.html')
 const isRendererUrl = rendererSource(rendererPath)
@@ -215,26 +216,54 @@ async function start() {
   const updateTarget = appUpdateTarget(app.isPackaged, process.platform, process.arch, !!portableDirectory)
   const updateVersion = updateTarget ? app.getVersion() : null
   let pendingUpdate: ReturnType<typeof checkAppUpdate> | undefined
-  let updateTag: string | undefined
+  let availableUpdate: Awaited<ReturnType<typeof checkAppUpdate>> = null
+  let installingUpdate: Promise<void> | undefined
+  const windowsUpdateProfile = updateTarget && process.platform === 'win32' ? app.getPath('userData') : undefined
+  const clearUpdate = windowsUpdateProfile ? clearWindowsUpdate(windowsUpdateProfile) : Promise.resolve()
   handle('appUpdateVersion', empty, () => updateVersion)
   handle('checkAppUpdate', empty, () => {
     if (!updateTarget || !updateVersion) return null
     return pendingUpdate ??= checkAppUpdate(updateVersion, updateTarget, windowAbort.signal)
-      .then(update => { updateTag = update?.version; return update })
+      .then(update => { availableUpdate = update; return update })
       .finally(() => { pendingUpdate = undefined })
   })
+  handle('appUpdateNotes', empty, () => availableUpdate
+    ? readAppUpdateNotes(availableUpdate.version, windowAbort.signal) : [])
   handle('openAppUpdates', empty, () => {
-    if (updateTarget) return shell.openExternal(updateTag ? `${releasesPage}/tag/v${updateTag}` : releasesPage)
+    if (updateTarget) return shell.openExternal(availableUpdate ? releasesPage + '/tag/v' + availableUpdate.version : releasesPage)
   })
-  handle('installMacUpdate', empty, async () => {
-    if (!updateTarget || process.platform !== 'darwin') return
-    if (editors.hasOpenWindows()) throw new Error('请保存并关闭远程文本编辑器，再打开更新。')
-    const { updater } = await import('electron-sparkle')
-    await updater.start()
-    if (!updater.getState().canCheckForUpdates) throw new Error('暂时无法检查更新，请稍后重试。')
-    updater.checkForUpdates()
+  handle('installAppUpdate', empty, () => {
+    if (!updateTarget || !availableUpdate) throw new Error('当前没有可安装的更新。')
+    if (installingUpdate) return installingUpdate
+    const checkReady = () => {
+      windowAbort.signal.throwIfAborted()
+      if (editors.hasOpenWindows()) throw new Error('请保存并关闭远程文本编辑器，再安装更新。')
+    }
+    checkReady()
+    const update = availableUpdate
+    const progress = (percent: number) => send('appUpdateProgress', percent)
+    installingUpdate = clearUpdate.then(async () => {
+      if (!windowsUpdateProfile) {
+        const sparkle = require(path.join(process.resourcesPath, 'ezshell-sparkle.node')) as {
+          install(version: string, report: (percent: number | null, error?: string) => void): void
+        }
+        return new Promise<void>((resolve, reject) => sparkle.install(update.version, (percent, error) => {
+          if (error) reject(new Error(error))
+          else if (percent === null) resolve()
+          else progress(percent)
+        }))
+      }
+      const installer = await downloadWindowsUpdate(update, windowsUpdateProfile, windowAbort.signal, progress)
+      progress(100)
+      await launchWindowsUpdate(installer, checkReady)
+      setImmediate(() => app.quit())
+    }).catch(async error => {
+      if (windowsUpdateProfile) await clearWindowsUpdate(windowsUpdateProfile)
+      installingUpdate = undefined
+      throw error
+    })
+    return installingUpdate
   })
-
   handle('workspace', empty, () => store.workspace)
   handle('answerHostTrust', z.tuple([uuid, z.boolean()]), (id, trusted) => { trustRequests.get(id)?.(trusted) })
   const cloudId = z.string().min(1).max(80)
