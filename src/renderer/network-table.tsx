@@ -4,10 +4,10 @@ import type { DiagnosticSection } from '../shared/api'
 const compare = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare
 
 function transferLabel(value: string) {
-  if (value === '0' || value === '—') return value
+  if (value === '—') return value
   const bytes = Number(value)
   if (!Number.isFinite(bytes) || bytes < 0) return '—'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
+  const units = ['B', 'K', 'M', 'G', 'T', 'P']
   const index = Math.max(0, Math.min(units.length - 1, Math.floor(Math.log2(Math.max(1, bytes)) / 10)))
   return `${Number((bytes / 1024 ** index).toFixed(index ? 1 : 0))} ${units[index]}`
 }
@@ -42,11 +42,12 @@ export function NetworkTable({ section, onTrace, onProblem }: {
   }
 
   return <div className="diagnostic-section endpoint-grid">
+    {!!rows.length && section.text && <p className="diagnostic-message muted" role="status">{section.text}</p>}
     <table className="diagnostic-table" aria-label={section.title}>
       <colgroup>{[15, 19, 16, 10, 9, 10, 10.5, 10.5].map((width, index) => <col key={index} style={{ width: `${width}%` }} />)}</colgroup>
       <thead><tr>{columns.map((label, column) => <th key={label} scope="col"
         aria-sort={sort.column === column ? sort.descending ? 'descending' : 'ascending' : 'none'}
-        title={column === 4 ? '活动连接中的不同对端 IP 数' : column >= 6 ? '当前活动连接中可读取的 TCP 字节计数' : undefined}>
+        title={column === 4 ? '活动连接中的不同对端 IP 数' : column >= 6 ? '两次采样之间的 TCP 传输速度；首轮采样或系统未提供计数时显示 —' : undefined}>
         <button type="button" onClick={() => setSort({ column, descending: sort.column === column ? !sort.descending : false })}>
           {label}{sort.column === column && <span aria-hidden="true">{sort.descending ? ' ↓' : ' ↑'}</span>}
         </button>

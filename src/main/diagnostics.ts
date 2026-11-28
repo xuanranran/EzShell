@@ -5,7 +5,7 @@ import { promisify } from 'node:util'
 import type { Client, ClientChannel } from 'ssh2'
 import type { Diagnostic, DiagnosticSection, HostProcess, HostStats, InterfaceRate, MountUsage, ProcessDetails } from '../shared/api'
 import { lookupIpLocation } from './ip-location'
-import { networkSample, networkTable } from './network-endpoints'
+import { networkSample, networkTable, type NetworkSamplingState } from './network-endpoints'
 
 const runLocal = promisify(execFile)
 const outputLimit = 512 * 1024
@@ -327,12 +327,12 @@ function routeTable(title: string, text: string, ipv6: boolean): DiagnosticSecti
   return { title, columns: ['目的网络', '网关', '接口', '度量值', '路由表', '属性'], rows }
 }
 
-export async function diagnosticReport(client: Client, kind: Exclude<Diagnostic, 'trace'>, signal: AbortSignal) {
+export async function diagnosticReport(client: Client, kind: Exclude<Diagnostic, 'trace'>, signal: AbortSignal, networkSampling?: NetworkSamplingState) {
   const queries = reports[kind]
   const result = sections(await readRemote(client, queries.map(([id, , command]) => `echo ---${id}---; ( ${command} ) 2>/dev/null`).join('; '), signal))
   return queries.map(([id, title]) => {
     const text = result.get(id) ?? ''
-    if (id === 'listen') return networkTable(text)
+    if (id === 'listen') return networkTable(text, networkSampling)
     if (id === 'ipv4' || id === 'ipv6') return routeTable(title, text, id === 'ipv6')
     return { title, text: text || '远程主机未返回数据。' }
   })

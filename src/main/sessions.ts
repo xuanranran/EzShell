@@ -13,6 +13,7 @@ import { readPrivateKey } from './keys'
 import { localProgram } from './local-shells'
 import { publishDownload } from './desktop-files'
 import { proxySocket } from './proxy'
+import type { NetworkSamplingState } from './network-endpoints'
 import { diagnosticReport, measureHost, readProcessDetails, readProcesses, traceRoute, type HostSamplingState, type ProcessSamplingState } from './diagnostics'
 
 const maxText = 1024 * 1024
@@ -22,6 +23,7 @@ type Session = {
   host?: Host; localShell?: LocalShell; abort: AbortController; trace?: Promise<DiagnosticSection[]>
   sampling: HostSamplingState; monitoring?: Promise<HostStats>
   processSampling?: ProcessSamplingState; processList?: ReturnType<typeof readProcesses>
+  networkSampling?: NetworkSamplingState; networkReport?: ReturnType<typeof diagnosticReport>
   cloud?: CloudSshSource
   clients: Client[]; forwarders: Map<string, ActiveForward>; sftp?: Promise<SFTPWrapper>
 }
@@ -641,6 +643,11 @@ export class Sessions {
     if (kind === 'trace') {
       session.trace ??= traceRoute(session.host!.host, session.abort.signal).finally(() => { session.trace = undefined })
       return session.trace
+    }
+    if (kind === 'network') {
+      session.networkSampling ??= {}
+      return session.networkReport ??= diagnosticReport(client, kind, session.abort.signal, session.networkSampling)
+        .finally(() => { session.networkReport = undefined })
     }
     return diagnosticReport(client, kind, session.abort.signal)
   }

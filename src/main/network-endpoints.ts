@@ -4,14 +4,20 @@ import type { DiagnosticSection } from '../shared/api'
 type Endpoint = { host: string; port: string; family: number }
 type Owner = { pid: string; name: string }
 type Socket = {
-  listening: boolean; local: Endpoint; peer: Endpoint;
+  listening: boolean; local: Endpoint; peer: Endpoint; inode?: string;
   owners: Owner[]; sent?: number; received?: number
 }
 type Activity = {
   owner: Owner; local?: Endpoint; peers: Set<string>; count: number; sent?: number; received?: number
 }
 
-export const networkSample = "ss -H -n -a -t -p -i || ss -H -n -a -t -p || netstat -atpn || printf '远程主机无法读取网络连接。\\n'"
+export type NetworkSamplingState = { time?: number; sockets?: Map<string, { sent?: number; received?: number }> }
+
+export const networkSample = `ss -H -n -a -t -p -i -e || ss -H -n -a -t -p -i || ss -H -n -a -t -p || netstat -atpn || printf '远程主机无法读取网络连接。\\n'
+printf '\\n__EZ_CONNTRACK__\\n'
+if [ -r /proc/net/nf_conntrack ]; then cat /proc/net/nf_conntrack
+elif [ -r /proc/net/ip_conntrack ]; then cat /proc/net/ip_conntrack
+elif command -v conntrack >/dev/null 2>&1; then conntrack -L -p tcp -o extended; fi`
 
 function endpoint(address?: string): Endpoint | undefined {
   if (!address) return
@@ -65,7 +71,7 @@ function sockets(text: string): Socket[] {
     const details = parts.slice(netstat ? 6 : localIndex + 2).join(' ')
     const processes = owners(details, netstat)
     if (!processes.length) continue
-    preceding = { listening, local, peer, owners: processes,
+    preceding = { listening, local, peer, owners: processes, inode: /\bino:(\d+)/.exec(details)?.[1],
       sent: byteCounter(details, 'bytes_acked') ?? byteCounter(details, 'bytes_sent'), received: byteCounter(details, 'bytes_received') }
     found.push(preceding)
   }
@@ -83,8 +89,49 @@ function listenerFor(socket: Socket, candidates: Socket[]) {
     (matches.length === 1 ? matches[0] : undefined)
 }
 
-export function networkTable(text: string): DiagnosticSection {
+export function networkTable(text: string, sampling: NetworkSamplingState = {}, now = performance.now()): DiagnosticSection {
   const rows = sockets(text)
+  const tracked = new Map<string, { sent: number; received: number }>()
+  const tupleKey = (local: Endpoint, peer: Endpoint) => JSON.stringify([local.host.split('%')[0], local.port, peer.host.split('%')[0], peer.port])
+  for (const line of text.split('__EZ_CONNTRACK__')[1]?.split('\n') ?? []) {
+    if (!/\btcp\b/.test(line)) continue
+    const fields = [...line.matchAll(/\b(src|dst|sport|dport|bytes)=(\S+)/g)]
+    const directions: Record<string, string>[] = []
+    for (const [, name, value] of fields) {
+      if (name === 'src') directions.push({})
+      if (directions.length) directions[directions.length - 1][name] = value
+    }
+    if (directions.length !== 2) continue
+    const [outgoing, incoming] = directions
+    if (![outgoing.bytes, incoming.bytes].every(value => /^\d+$/.test(value ?? ''))) continue
+    const local = endpoint(outgoing.src + ':' + outgoing.sport)
+    const peer = endpoint(outgoing.dst + ':' + outgoing.dport)
+    if (!local || !peer) continue
+    tracked.set(tupleKey(local, peer), { sent: Number(outgoing.bytes), received: Number(incoming.bytes) })
+    const replyLocal = endpoint(incoming.src + ':' + incoming.sport)
+    const replyPeer = endpoint(incoming.dst + ':' + incoming.dport)
+    if (replyLocal && replyPeer) tracked.set(tupleKey(replyLocal, replyPeer), { sent: Number(incoming.bytes), received: Number(outgoing.bytes) })
+  }
+  const elapsed = sampling.time === undefined ? 0 : (now - sampling.time) / 1000
+  const previous = sampling.sockets
+  const current: NonNullable<NetworkSamplingState['sockets']> = new Map()
+  for (const socket of rows) {
+    if (socket.listening) continue
+    const fallback = tracked.get(tupleKey(socket.local, socket.peer))
+    const source = [socket.sent !== undefined, socket.received !== undefined]
+    socket.sent ??= fallback?.sent
+    socket.received ??= fallback?.received
+    const key = JSON.stringify([socket.owners.map(owner => owner.pid), tupleKey(socket.local, socket.peer), socket.inode,
+      source])
+    const old = previous?.get(key)
+    current.set(key, { sent: socket.sent, received: socket.received })
+    const rate = (value?: number, before?: number) => value !== undefined && before !== undefined && elapsed > 0 && elapsed < 10 && value >= before
+      ? (value - before) / elapsed : undefined
+    socket.sent = rate(socket.sent, old?.sent)
+    socket.received = rate(socket.received, old?.received)
+  }
+  sampling.time = now
+  sampling.sockets = current
   const listeners = new Map<string, Socket[]>()
   const activity = new Map<string, Activity>()
   const rowFor = (owner: Owner, local?: Endpoint) => {
@@ -113,8 +160,11 @@ export function networkTable(text: string): DiagnosticSection {
     row.sent = row.sent === undefined || socket.sent === undefined ? undefined : row.sent + socket.sent
     row.received = row.received === undefined || socket.received === undefined ? undefined : row.received + socket.received
   }
-  return { kind: 'endpoints', title: '监听端口', columns: ['PID', '名称', '监听IP', '端口', 'IP数', '连接数', '上传', '下载'],
-    text: text === '远程主机无法读取网络连接。' ? text : undefined,
+  return { kind: 'endpoints', title: '监听端口', columns: ['PID', '名称', '监听IP', '端口', 'IP数', '连接数', '上传速度', '下载速度'],
+    text: text.includes('远程主机无法读取网络连接。') ? '远程主机无法读取网络连接。' :
+      rows.some(socket => !socket.listening && (socket.sent === undefined || socket.received === undefined))
+        ? previous ? '部分连接缺少可比较的流量计数。OpenWrt 需提供 TCP 统计或已启用字节统计的 conntrack，新连接将在下一次采样后显示速度。'
+          : '正在采样，下一次刷新显示传输速度。' : undefined,
     rows: [...activity.values()].map(row => [row.owner.pid, row.owner.name, row.local?.host ?? '—', row.local?.port ?? '—',
       String(row.peers.size), String(row.count), String(row.sent ?? '—'), String(row.received ?? '—')]) }
 }
