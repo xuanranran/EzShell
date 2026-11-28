@@ -56,7 +56,7 @@ export async function startNativeFileDrag(window: BrowserWindow, sessions: Sessi
   // An accepted drop can request several files sequentially and can run for hours.
   const expire = () => {
     clearTimeout(timer)
-    timer = setTimeout(() => active.size ? expire() : close(), 60_000)
+    timer = setTimeout(() => active.size ? expire() : close(), 30 * 60_000)
     timer.unref()
   }
   try {
@@ -72,7 +72,7 @@ export async function startNativeFileDrag(window: BrowserWindow, sessions: Sessi
       name: file.name, size: file.size, modified: file.modified,
       url: 'http://127.0.0.1:' + address.port + '/' + ticket + '/' + index,
     }))
-    const resources = app.isPackaged ? process.resourcesPath : path.resolve(__dirname, '../../..', 'release')
+    const resources = app.isPackaged ? process.resourcesPath : path.resolve(__dirname, '../..', 'release')
     if (process.platform === 'win32') {
       const helper = path.join(resources, 'native-drag', 'EzShell.FileDrag.exe')
       const child = spawn(helper, [], { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] })

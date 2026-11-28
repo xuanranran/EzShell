@@ -56,7 +56,7 @@ public interface IDataObjectAsyncCapability
 [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
 public sealed class DropSource : IDropSource
 {
-    internal bool Dropped;
+    internal volatile bool Dropped;
     public int QueryContinueDrag(bool escape, uint keys)
     {
         if (escape) return 0x40101; // DRAGDROP_S_CANCEL
@@ -165,8 +165,8 @@ public sealed class RemoteFiles : ComDataObject, IDataObjectAsyncCapability, IDi
     private readonly DropSource source;
     private readonly List<RemoteStream> streams = new();
     private bool asynchronous = true;
-    internal bool Active;
-    internal bool Failed;
+    internal volatile bool Active;
+    internal volatile bool Failed;
     internal RemoteFiles(OfferedFile[] files, DropSource source) { this.files = files; this.source = source; }
     private static FORMATETC Format(short id, TYMED type, int index = -1) => new() {
         cfFormat = id, dwAspect = DVASPECT.DVASPECT_CONTENT, tymed = type, lindex = index
@@ -196,7 +196,7 @@ public sealed class RemoteFiles : ComDataObject, IDataObjectAsyncCapability, IDi
         {
             if (!source.Dropped) throw new COMException("Waiting for drop.", unchecked((int)0x8000000A));
             var stream = new RemoteStream(files[format.lindex], source);
-            streams.Add(stream);
+            lock (streams) streams.Add(stream);
             medium = new STGMEDIUM { tymed = TYMED.TYMED_ISTREAM,
                 unionmember = Marshal.GetComInterfaceForObject(stream, typeof(IStream)) };
         }
@@ -232,7 +232,7 @@ public sealed class RemoteFiles : ComDataObject, IDataObjectAsyncCapability, IDi
     public int StartOperation(IntPtr context) { Active = true; return 0; }
     public int InOperation(out bool active) { active = Active; return 0; }
     public int EndOperation(int result, IntPtr context, uint effect) { Failed = result < 0; Active = false; Dispose(); return 0; }
-    public void Dispose() { foreach (var stream in streams) stream.Dispose(); streams.Clear(); }
+    public void Dispose() { lock (streams) { foreach (var stream in streams) stream.Dispose(); streams.Clear(); } }
 }
 
 internal static class Program

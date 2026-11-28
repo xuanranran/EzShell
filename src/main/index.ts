@@ -649,13 +649,8 @@ async function start() {
   handle('replaceDroppedFile', z.tuple([uuid, remotePath, localPath]), async (value, remote, local) => {
     return uploadFiles(value, path.posix.dirname(remote), [local])
   })
-  let nativeDragging = false
-  handle('dragRemoteFiles', z.tuple([uuid, remotePaths]), async (value, paths) => {
-    if (nativeDragging) return
-    nativeDragging = true
-    try { await startNativeFileDrag(window, connections, value, paths, windowAbort.signal) }
-    finally { nativeDragging = false }
-  })
+  handle('dragRemoteFiles', z.tuple([uuid, remotePaths]), (value, paths) =>
+    startNativeFileDrag(window, connections, value, paths, windowAbort.signal))
   handle('download', at, async (value, remote) => {
     const target = downloadFolder()
     await mkdir(target, { recursive: true })

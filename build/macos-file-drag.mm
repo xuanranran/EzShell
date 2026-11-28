@@ -45,7 +45,7 @@ static NSMutableSet<EzShellPromiseDrag *> *liveDrags;
 }
 - (void)cleanUpWhenIdle {
   // Finder can request promises after the drag session has already ended.
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30LL * 60 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
     if (self.activeTransfers) [self cleanUpWhenIdle];
     else [liveDrags removeObject:self];
   });
