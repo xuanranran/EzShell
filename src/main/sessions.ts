@@ -28,6 +28,7 @@ type Session = {
   networkSampling?: NetworkSamplingState; networkReport?: ReturnType<typeof diagnosticReport>
   cloud?: CloudSshSource
   clients: Client[]; forwarders: Map<string, ActiveForward>; sftp?: Promise<SFTPWrapper>
+  dragMetadata?: Map<string, DragFile>
 }
 type TrustRequest = { host: Host; fingerprint: string; previous: string[]; algorithm?: string; cloud: boolean; signal: AbortSignal }
 export type CloudSshSource = { host: Host; secret: Secret; privateKey?: string; fingerprints: string[]; accountId?: string }
@@ -301,6 +302,15 @@ export class Sessions {
     const sftp = await this.sftp(id)
     const directory = await sftpCall<string>(done => sftp.realpath(requested || '.', done))
     const list = await listDirectory(sftp, directory)
+    const metadata = this.ssh(id).session.dragMetadata ??= new Map<string, DragFile>()
+    // Reuse metadata already shown in the file list so drag startup needs no RTT.
+    for (const file of list) {
+      if (!file.attrs.isFile() || /[\/\0]/.test(file.filename)) continue
+      const remote = path.posix.join(directory, file.filename)
+      metadata.delete(remote)
+      metadata.set(remote, { remote, name: downloadName(remote), size: file.attrs.size, modified: file.attrs.mtime })
+      if (metadata.size > 5000) metadata.delete(metadata.keys().next().value!)
+    }
     const entries = list.filter(file => file.filename !== '.' && file.filename !== '..' && !file.filename.includes('/'))
       .map(file => {
         const names = /^[bcdlps-][rwxstST-]{9}\+?\s+\d+\s+(\S+)\s+(\S+)/.exec(file.longname)
@@ -540,16 +550,20 @@ export class Sessions {
   }
 
   async describeDragFiles(id: string, paths: string[]): Promise<DragFile[]> {
+    if (!paths.length || paths.length > 50) throw new Error('一次最多可拖出 50 个文件。')
     const sftp = await this.sftp(id)
-    const files: DragFile[] = []
-    const names = new Set<string>()
-    for (const remote of new Set(paths)) {
+    const { session } = this.ssh(id)
+    const files = await Promise.all([...new Set(paths)].map(async remote => {
+      const cached = session.dragMetadata?.get(remote)
+      if (cached && Number.isSafeInteger(cached.size) && cached.size >= 0) return cached
       const info = await remoteStat(sftp, remote)
       if (!info?.isFile() || !Number.isSafeInteger(info.size) || info.size < 0) throw new Error('只可将普通文件拖出到本机。')
-      const name = downloadName(remote)
+      return { remote, name: downloadName(remote), size: info.size, modified: info.mtime }
+    }))
+    const names = new Set<string>()
+    for (const { name } of files) {
       if (names.has(name.toLowerCase())) throw new Error('选中文件的本机名称重复，请分开拖出。')
       names.add(name.toLowerCase())
-      files.push({ remote, name, size: info.size, modified: info.mtime })
     }
     return files
   }
