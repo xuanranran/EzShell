@@ -9,6 +9,9 @@ on:
 permissions:
   contents: read
 
+env:
+  SPARKLE_PUBLIC_KEY: f35Lrn+XZddKOGIgtyWMJm4J4NTM3Mpd5SPR2OPZ+QY=
+
 jobs:
   prepare:
     name: Prepare draft release
@@ -16,27 +19,36 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      notarize: ${{ steps.signing.outputs.notarize }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Require credentials for notarized macOS releases
+      - name: Select macOS signing configuration
+        id: signing
         shell: bash
         env:
+          HAS_SPARKLE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY != '' }}
           HAS_CERTIFICATE: ${{ secrets.MACOS_CSC_LINK != '' }}
           HAS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CSC_KEY_PASSWORD != '' }}
           HAS_APPLE_ID: ${{ secrets.APPLE_ID != '' }}
           HAS_APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD != '' }}
           HAS_APPLE_TEAM: ${{ secrets.APPLE_TEAM_ID != '' }}
         run: |
-          if [[ "$HAS_CERTIFICATE" != true || "$HAS_CERTIFICATE_PASSWORD" != true ||
-                "$HAS_APPLE_ID" != true || "$HAS_APPLE_PASSWORD" != true || "$HAS_APPLE_TEAM" != true ]]; then
-            echo "::error::Configure MACOS_CSC_LINK, MACOS_CSC_KEY_PASSWORD, APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD and APPLE_TEAM_ID before publishing."
+          if [[ "$HAS_SPARKLE_KEY" != true ]]; then
+            echo "::error::Configure SPARKLE_PRIVATE_KEY before publishing."
             exit 1
           fi
+          case "$HAS_CERTIFICATE $HAS_CERTIFICATE_PASSWORD $HAS_APPLE_ID $HAS_APPLE_PASSWORD $HAS_APPLE_TEAM" in
+            'true true true true true') echo "notarize=true" >> "$GITHUB_OUTPUT" ;;
+            'false false false false false') echo "notarize=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Complete the Apple signing configuration or leave all five Apple secrets unset."; exit 1 ;;
+          esac
       - name: Create a draft for verified packages
         env:
           GH_TOKEN: ${{ github.token }}
+          NOTARIZE: ${{ steps.signing.outputs.notarize }}
         shell: bash
         run: |
           version=$(node -p "require('./package.json').version")
@@ -50,10 +62,15 @@ jobs:
 
           - Windows 提供 x64 和 ARM64 安装版（`setup`）与便携版（`portable`）。便携数据保存在可执行文件旁的 `EzShell Data`。
           - macOS 13 或更新版本可使用 DMG。Intel 芯片 Mac 下载 `x64`，Apple 芯片 Mac 下载 `arm64`。
-          - macOS 包使用 Developer ID 签名，并附带 Apple 公证票据。
+          - Mac 用户需先手动安装此版本，后续可在 EzShell 中用 Sparkle 下载、验证、安装并重启。临时签名的版本首次打开时可能需要在「隐私与安全性」中允许。
           - Termius 个人 Vault 同步使用 EzShell 自带的登录和加密实现，各平台均可独立运行。
-          - 安装版启动时检查新版本，也可以在设置中手动检查。发现更新后可从顶栏打开 GitHub Releases。
+          - FinalShell 云同步支持用用户名和账号密码登录。安装版固定使用 EzShell 数据目录。
           EOF
+          if [[ "$NOTARIZE" == true ]]; then
+            echo '- Mac 安装包已通过 Apple 公证。' >> "$RUNNER_TEMP/ezshell-release-notes.md"
+          else
+            echo '- Mac 安装包使用临时签名，Sparkle 更新包使用独立的 Ed25519 签名。' >> "$RUNNER_TEMP/ezshell-release-notes.md"
+          fi
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
             --title "EzShell $version" --notes-file "$RUNNER_TEMP/ezshell-release-notes.md"
 
@@ -72,22 +89,18 @@ jobs:
           - platform: windows
             arch: x64
             runner: windows-2025
-            task: win
             extension: exe
           - platform: windows
             arch: arm64
             runner: windows-2025
-            task: win
             extension: exe
           - platform: macos
             arch: x64
             runner: macos-15-intel
-            task: mac
             extension: dmg
           - platform: macos
             arch: arm64
             runner: macos-15
-            task: mac
             extension: dmg
     steps:
       - uses: actions/checkout@v6
@@ -102,30 +115,41 @@ jobs:
       - name: Mark the bundled macOS PTY helper executable
         if: matrix.platform == 'macos'
         run: chmod +x node_modules/node-pty/prebuilds/darwin-${{ matrix.arch }}/spawn-helper
-      - run: npm run package:${{ matrix.task }} -- --${{ matrix.arch }}
-        if: matrix.platform != 'macos' || !startsWith(github.ref, 'refs/tags/v')
+      - run: npm run package:win -- --${{ matrix.arch }}
+        if: matrix.platform == 'windows'
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-      - name: Build Developer ID-signed macOS package
-        if: matrix.platform == 'macos' && startsWith(github.ref, 'refs/tags/v')
+      - name: Build macOS package with Sparkle
+        if: matrix.platform == 'macos'
         shell: bash
         env:
-          CSC_LINK: ${{ secrets.MACOS_CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.MACOS_CSC_KEY_PASSWORD }}
+          NOTARIZE: ${{ needs.prepare.outputs.notarize }}
+          PACKAGE_ARCH: ${{ matrix.arch }}
+          CSC_LINK: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.MACOS_CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.MACOS_CSC_KEY_PASSWORD || '' }}
         run: |
-          config="$RUNNER_TEMP/ezshell-signed.json"
+          config="$RUNNER_TEMP/ezshell-macos.json"
           node - "$config" <<'NODE'
           const { writeFileSync } = require('node:fs')
           const config = require('./package.json').build
-          delete config.mac.identity
-          config.mac.hardenedRuntime = true
-          config.mac.forceCodeSigning = true
-          config.dmg = { ...config.dmg, sign: true }
+          config.mac.extendInfo = {
+            SUFeedURL: `https://github.com/xuanranran/EzShell/releases/latest/download/sparkle-macos-${process.env.PACKAGE_ARCH}.xml`,
+            SUPublicEDKey: process.env.SPARKLE_PUBLIC_KEY,
+            SUVerifyUpdateBeforeExtraction: true,
+            SUEnableAutomaticChecks: false,
+            SUAllowsAutomaticUpdates: false,
+          }
+          if (process.env.NOTARIZE === 'true') {
+            delete config.mac.identity
+            config.mac.hardenedRuntime = true
+            config.mac.forceCodeSigning = true
+            config.dmg = { ...config.dmg, sign: true }
+          }
           writeFileSync(process.argv[2], JSON.stringify(config))
           NODE
-          npm run package:mac -- --${{ matrix.arch }} --config "$config"
+          npm run package:mac -- --"$PACKAGE_ARCH" --config "$config"
       - name: Notarize and verify the macOS DMG
-        if: matrix.platform == 'macos' && startsWith(github.ref, 'refs/tags/v')
+        if: matrix.platform == 'macos' && needs.prepare.outputs.notarize == 'true'
         shell: bash
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -208,6 +232,10 @@ jobs:
           bundle=$(find release -maxdepth 2 -type d -name EzShell.app -print -quit)
           test -n "$bundle"
           codesign --verify --deep --strict "$bundle"
+          npm exec --offline -- electron-sparkle doctor --app "$PWD/$bundle"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$bundle/Contents/Info.plist")" = "$SPARKLE_PUBLIC_KEY"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$bundle/Contents/Info.plist")" = \
+            "https://github.com/xuanranran/EzShell/releases/latest/download/sparkle-macos-${{ matrix.arch }}.xml"
           resources="$PWD/$bundle/Contents/Resources"
           test -x "$resources/app.asar.unpacked/node_modules/node-pty/prebuilds/darwin-${{ matrix.arch }}/spawn-helper"
           ELECTRON_RUN_AS_NODE=1 "$bundle/Contents/MacOS/EzShell" -e '
@@ -224,6 +252,49 @@ jobs:
               clearTimeout(timeout)
             })
           ' "$resources/app.asar/node_modules/node-pty" '${{ matrix.arch }}'
+      - name: Sign the Sparkle update and generate its appcast
+        if: matrix.platform == 'macos' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          PACKAGE_ARCH: ${{ matrix.arch }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          bundle=$(find release -maxdepth 2 -type d -name EzShell.app -print -quit)
+          build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$bundle/Contents/Info.plist")
+          [[ "$build" =~ ^[0-9]+(\.[0-9]+)*$ ]]
+          asset="EzShell-$version-macos-$PACKAGE_ARCH.dmg"
+          signature=$(printf '%s\n' "$SPARKLE_PRIVATE_KEY" | npm exec --offline -- electron-sparkle sign-update -p --ed-key-file - "release/$asset")
+          [[ "$signature" =~ ^[a-zA-Z0-9+/]{86}==$ ]]
+          export SPARKLE_SIGNATURE="$signature"
+          node - "$asset" <<'NODE'
+          const { createPublicKey, verify } = require('node:crypto')
+          const { readFileSync, statSync } = require('node:fs')
+          const file = 'release/' + process.argv[2]
+          const key = createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519',
+            x: Buffer.from(process.env.SPARKLE_PUBLIC_KEY, 'base64').toString('base64url') }, format: 'jwk' })
+          if (!statSync(file).size || !verify(null, readFileSync(file), key, Buffer.from(process.env.SPARKLE_SIGNATURE, 'base64'))) {
+            throw new Error('The update signature does not match the public key bundled in EzShell.')
+          }
+          NODE
+          length=$(stat -f '%z' "release/$asset")
+          cat > "release/sparkle-macos-$PACKAGE_ARCH.xml" <<EOF
+          <?xml version="1.0" encoding="utf-8"?>
+          <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+            <channel>
+              <title>EzShell</title>
+              <item>
+                <title>EzShell $version</title>
+                <sparkle:version>$build</sparkle:version>
+                <sparkle:shortVersionString>$version</sparkle:shortVersionString>
+                <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+                <enclosure url="https://github.com/xuanranran/EzShell/releases/download/v$version/$asset"
+                    length="$length" type="application/octet-stream" sparkle:edSignature="$signature" />
+              </item>
+            </channel>
+          </rss>
+          EOF
+          xmllint --noout "release/sparkle-macos-$PACKAGE_ARCH.xml"
       - name: Upload verified packages to the draft
         if: startsWith(github.ref, 'refs/tags/v')
         env:
@@ -235,7 +306,7 @@ jobs:
           if [[ '${{ matrix.platform }}' == windows ]]; then
             assets=("$base-setup.exe" "$base-portable.exe")
           else
-            assets=("$base.dmg")
+            assets=("$base.dmg" "release/sparkle-macos-${{ matrix.arch }}.xml")
           fi
           for file in "${assets[@]}"; do test -s "$file"; done
           gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
@@ -259,7 +330,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Publish the six verified packages
+      - name: Publish the packages and Sparkle appcasts
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -271,5 +342,6 @@ jobs:
             grep -Fxq "EzShell-$version-windows-$arch-setup.exe" <<< "$assets"
             grep -Fxq "EzShell-$version-windows-$arch-portable.exe" <<< "$assets"
             grep -Fxq "EzShell-$version-macos-$arch.dmg" <<< "$assets"
+            grep -Fxq "sparkle-macos-$arch.xml" <<< "$assets"
           done
           gh release edit "$GITHUB_REF_NAME" --draft=false --latest

@@ -41,7 +41,7 @@ export const secretSchema = z.object({
   passphrase: z.string().max(4096).optional(),
 })
 export const finalShellCredentials = z.object({
-  email: z.string().trim().min(1).max(254), password: z.string().min(1).max(4096), syncPassword: z.string().min(1).max(4096),
+  username: z.string().trim().min(1).max(254), password: z.string().min(1).max(4096), syncPassword: z.string().min(1).max(4096),
 })
 export type FinalShellCredentials = z.infer<typeof finalShellCredentials>
 export type FinalShellResult = { added: number; skipped: number; commandsAdded: number; snapshots: number }
@@ -133,6 +133,7 @@ export interface DesktopApi {
   appUpdateVersion(): Promise<string | null>
   checkAppUpdate(): Promise<AppUpdate | null>
   openAppUpdates(): Promise<void>
+  installMacUpdate(): Promise<void>
   workspace(): Promise<Workspace>
   saveHost(host: HostInput, secret?: Secret): Promise<Host>
   removeHost(id: string): Promise<void>

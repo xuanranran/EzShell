@@ -184,7 +184,7 @@ function addSnapshot(backup: Backup, snapshot: Data, knownHosts: Set<string>) {
 }
 
 export async function pullFinalShell(credentials: FinalShellCredentials, device: string, fetcher = fetch) {
-  const account = { username: credentials.email.trim().toLowerCase(), password: finalShellDigest(credentials.password) }
+  const account = { username: credentials.username.trim().toLowerCase(), password: finalShellDigest(credentials.password) }
   await service('login', { ...account, mac_id: device }, fetcher)
   const list = await service('get_sync_file_list', account, fetcher)
   if (!Array.isArray(list.files) || list.files.length > 10000) throw new Error('FinalShell 返回的云备份列表无法读取。')

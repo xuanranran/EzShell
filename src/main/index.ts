@@ -49,17 +49,15 @@ const libraryChange = z.discriminatedUnion('action', [
 let mainWindow: BrowserWindow | undefined
 let sessions: Sessions | undefined
 
-// Keep the old Chromium profile, workspace and OS-encrypted credentials in place on upgrade.
 const appData = app.getPath('appData')
 const portableDirectory = app.isPackaged && process.platform === 'win32' && process.env.PORTABLE_EXECUTABLE_DIR
-if (app.getPath('userData') === path.join(appData, app.getName())) {
-  const legacy = path.join(appData, 'Shell Workbench')
-  if (portableDirectory) {
-    const profile = path.join(portableDirectory, 'EzShell Data')
+const currentProfile = app.getPath('userData')
+if (currentProfile === path.join(appData, app.getName())) {
+  // Keep the default profile stable across changes to the app's display name.
+  const profile = portableDirectory ? path.join(portableDirectory, 'EzShell Data') : path.join(appData, 'EzShell')
+  if (profile !== currentProfile) {
     mkdirSync(profile, { recursive: true })
     app.setPath('userData', profile)
-  } else if (!existsSync(app.getPath('userData')) && existsSync(legacy)) {
-    app.setPath('userData', legacy)
   }
 }
 
@@ -228,6 +226,14 @@ async function start() {
   })
   handle('openAppUpdates', empty, () => {
     if (updateTarget) return shell.openExternal(updateTag ? `${releasesPage}/tag/v${updateTag}` : releasesPage)
+  })
+  handle('installMacUpdate', empty, async () => {
+    if (!updateTarget || process.platform !== 'darwin') return
+    if (editors.hasOpenWindows()) throw new Error('请保存并关闭远程文本编辑器，再打开更新。')
+    const { updater } = await import('electron-sparkle')
+    await updater.start()
+    if (!updater.getState().canCheckForUpdates) throw new Error('暂时无法检查更新，请稍后重试。')
+    updater.checkForUpdates()
   })
 
   handle('workspace', empty, () => store.workspace)

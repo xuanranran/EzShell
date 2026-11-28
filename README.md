@@ -12,21 +12,22 @@
 | Intel 芯片 Mac | `macos-x64.dmg` |
 | Apple 芯片 Mac | `macos-arm64.dmg` |
 
-Windows 便携版把工作区及设置保存到程序旁的 `EzShell Data`。加密凭据由系统密钥保护，换电脑后需要重新录入。macOS 需要 13 或更新版本。
+安装版的默认数据目录是 Windows 的 `%APPDATA%\EzShell`，以及 macOS 的 `~/Library/Application Support/EzShell`。Windows 便携版把工作区及设置保存到程序旁的 `EzShell Data`。加密凭据由系统密钥保护，换电脑后需要重新录入。macOS 需要 13 或更新版本。
 
 ### macOS 安装
 
-打开从 GitHub Releases 下载的 DMG，把 EzShell 拖到「应用程序」。已通过 Apple 公证的版本可直接打开。旧版使用临时签名，如果 macOS 提示无法验证 EzShell，可以在终端运行以下命令，移除当前 EzShell 副本的下载隔离标记并打开应用。
+首次安装时，打开从 GitHub Releases 下载的 DMG，把 EzShell 拖到「应用程序」。如果 macOS 拦截了临时签名的版本，可在「系统设置 → 隐私与安全性」选择「仍要打开」。也可以在终端运行以下命令来打开这次手动安装的副本。
 
 ```bash
 xattr -dr com.apple.quarantine "/Applications/EzShell.app" && open "/Applications/EzShell.app"
 ```
 
-更新后如果再次出现同样的提示，可以再运行一次。
-
 ### 检查更新
 
-Windows 安装版和 macOS 版启动时检查 GitHub Releases。发现适用于当前平台和架构的稳定新版时，顶栏会显示「有新版本」。也可以在「工作台设置 → 检查更新」手动检查，并打开发布页下载安装。Windows 便携版没有更新检查入口。
+Windows 安装版和 macOS 版启动时检查 GitHub Releases，发现适用于当前平台和架构的稳定新版时，顶栏会显示「有新版本」。
+
+- macOS 需先手动安装 v0.5.3 或更新版本。以后点击「有新版本」或「工作台设置 → 检查更新」，打开 Mac 更新器即可下载、验证、安装并重启。通过更新器完成升级无需再输入 `xattr`。
+- Windows 安装版可打开发布页下载安装。Windows 便携版没有更新检查入口。
 
 ## 当前功能
 
@@ -43,7 +44,7 @@ Windows 安装版和 macOS 版启动时检查 GitHub Releases。发现适用于�
 
 连接侧栏的「导入连接」会在常用目录检测 FinalShell 并显示可导入的 SSH 连接。也可以浏览到安装目录、*conn* 目录，或打开 Workbench JSON 备份。导入按主机、端口、用户名、分组和名称合并。
 
-「FinalShell 云同步」使用账号密码登录，通过独立的同步密码在本机解密备份，合并 SSH 连接及分组、快捷命令和命令历史。同步只读取云端数据，不保存账号密码或同步密码。私钥、SSH 密码和代理凭据在 Workbench 中单独配置。客户端协议已通过 FinalShell 4.6.5 合成样本验证。 [官方云同步说明](https://www.hostbuf.com/t/1081.html)
+「FinalShell 云同步」使用用户名和账号密码登录，通过独立的同步密码在本机解密备份，合并 SSH 连接及分组、快捷命令和命令历史。同步只读取云端数据，不保存账号密码或同步密码。私钥、SSH 密码和代理凭据在 Workbench 中单独配置。客户端协议已通过 FinalShell 4.6.5 合成样本验证。 [官方云同步说明](https://www.hostbuf.com/t/1081.html)
 
 ## Termius 个人 Vault
 
@@ -66,7 +67,7 @@ EzShell 自带 Termius 登录和个人 Vault 加解密实现，Windows 和 macOS
 
 需要 Node.js 24 和 npm。GitHub Actions 编译四个平台目标并校验打包结果，推送与 `package.json` 一致的 `v` 标签后发布到 Releases。
 
-正式发布前，在仓库的 GitHub Actions Secrets 配置 `MACOS_CSC_LINK`（Developer ID Application 证书及私钥的 Base64 P12）、`MACOS_CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD` 和 `APPLE_TEAM_ID`。GitHub Actions 会为两个 Mac DMG 分别签名、公证并验证票据。手动触发的验证构建使用临时签名。
+正式发布使用仓库的 `SPARKLE_PRIVATE_KEY` 为两个 Mac 更新包添加 Ed25519 签名，并将对应的更新清单上传到 Releases。可另行配置 `MACOS_CSC_LINK`（Developer ID Application 证书及私钥的 Base64 P12）、`MACOS_CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD` 和 `APPLE_TEAM_ID`，为 DMG 添加 Apple 公证。未配置 Apple 凭据时使用临时签名。
 
 ```powershell
 npm ci

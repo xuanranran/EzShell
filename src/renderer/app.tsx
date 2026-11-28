@@ -726,7 +726,9 @@ export function App() {
       {updates.available && <p className="muted mono">{updates.available.installer}</p>}
       <div className="dialog-actions">
         <button className="muted-button" disabled={updates.checking} onClick={() => void refreshAppUpdate(updates.version)}>重新检查</button>
-        {(updates.available || updates.error) && <button className="accent-button"
+        {api().platform === 'darwin' && <button className="accent-button"
+          onClick={() => void api().installMacUpdate().catch(message)}>打开 Mac 更新器</button>}
+        {(updates.available || updates.error) && <button className={api().platform === 'darwin' ? 'muted-button' : 'accent-button'}
           onClick={() => void api().openAppUpdates().catch(message)}>打开 GitHub Releases</button>}
       </div>
     </Modal>}
@@ -750,7 +752,7 @@ function CloudDialog({ onClose, onSuccess }: { onClose(): void; onSuccess(result
     setBusy(true)
     setError('')
     try {
-      const result = await api().finalShellPull({ email: String(data.get('email')), password: String(data.get('password')),
+      const result = await api().finalShellPull({ username: String(data.get('username')), password: String(data.get('password')),
         syncPassword: String(data.get('syncPassword')) })
       form.reset()
       await onSuccess(result)
@@ -760,7 +762,7 @@ function CloudDialog({ onClose, onSuccess }: { onClose(): void; onSuccess(result
   return <Modal title="FinalShell 云同步" onClose={() => { if (!busy) onClose() }}>
     <p>读取云端的 SSH 连接、分组、快捷命令和命令历史，并合并到本机。</p>
     <form onSubmit={submit}>
-      <label>账号邮箱<input name="email" type="email" autoComplete="username" required disabled={busy} /></label>
+      <label>用户名<input name="username" type="text" autoComplete="username" maxLength={254} required disabled={busy} /></label>
       <label>账号密码<input name="password" type="password" autoComplete="off" required disabled={busy} /></label>
       <label>同步密码<input name="syncPassword" type="password" autoComplete="off" required disabled={busy} /></label>
       {error && <p role="alert" className="field-error">{error}</p>}

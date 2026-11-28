@@ -36,6 +36,7 @@
     "@xterm/addon-search": "^0.16.0",
     "@xterm/xterm": "^6.0.0",
     "codemirror": "^6.0.2",
+    "electron-sparkle": "0.2.0",
     "ip2region.js": "3.1.8",
     "lucide-react": "^0.577.0",
     "node-pty": "^1.1.0",
@@ -68,8 +69,11 @@
     },
     "files": [
       "dist/**/*",
-      "package.json"
+      "package.json",
+      "!node_modules/electron-sparkle/dist/Sparkle-*.zip",
+      "!node_modules/electron-sparkle/dist/electron_sparkle.darwin-*.node"
     ],
+    "afterPack": "electron-sparkle/electron-builder",
     "win": {
       "target": [
         "nsis",

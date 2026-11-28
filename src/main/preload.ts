@@ -7,6 +7,7 @@ const api: DesktopApi = {
   appUpdateVersion: () => invoke('appUpdateVersion'),
   checkAppUpdate: () => invoke('checkAppUpdate'),
   openAppUpdates: () => invoke('openAppUpdates'),
+  installMacUpdate: () => invoke('installMacUpdate'),
   workspace: () => invoke('workspace'),
   saveHost: (...args) => invoke('saveHost', ...args),
   removeHost: id => invoke('removeHost', id),
