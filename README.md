@@ -12,17 +12,21 @@
 | Intel 芯片 Mac | `macos-x64.dmg` |
 | Apple 芯片 Mac | `macos-arm64.dmg` |
 
-Windows 便携版把工作区及设置保存到程序旁的 `EzShell Data`。加密凭据由系统密钥保护，换电脑后需要重新录入。macOS 需要 13 或更新版本，DMG 内的应用使用临时签名，未通过 Apple 公证。
+Windows 便携版把工作区及设置保存到程序旁的 `EzShell Data`。加密凭据由系统密钥保护，换电脑后需要重新录入。macOS 需要 13 或更新版本。
 
 ### macOS 安装
 
-打开从 GitHub Releases 下载的 DMG，把 EzShell 拖到「应用程序」。如果 macOS 提示无法验证 EzShell，可以在终端运行以下命令，移除当前 EzShell 副本的下载隔离标记并打开应用。
+打开从 GitHub Releases 下载的 DMG，把 EzShell 拖到「应用程序」。已通过 Apple 公证的版本可直接打开。旧版使用临时签名，如果 macOS 提示无法验证 EzShell，可以在终端运行以下命令，移除当前 EzShell 副本的下载隔离标记并打开应用。
 
 ```bash
 xattr -dr com.apple.quarantine "/Applications/EzShell.app" && open "/Applications/EzShell.app"
 ```
 
 更新后如果再次出现同样的提示，可以再运行一次。
+
+### 检查更新
+
+Windows 安装版和 macOS 版启动时检查 GitHub Releases。发现适用于当前平台和架构的稳定新版时，顶栏会显示「有新版本」。也可以在「工作台设置 → 检查更新」手动检查，并打开发布页下载安装。Windows 便携版没有更新检查入口。
 
 ## 当前功能
 
@@ -61,6 +65,8 @@ EzShell 自带 Termius 登录和个人 Vault 加解密实现，Windows 和 macOS
 ## 开发与构建
 
 需要 Node.js 24 和 npm。GitHub Actions 编译四个平台目标并校验打包结果，推送与 `package.json` 一致的 `v` 标签后发布到 Releases。
+
+正式发布前，在仓库的 GitHub Actions Secrets 配置 `MACOS_CSC_LINK`（Developer ID Application 证书及私钥的 Base64 P12）、`MACOS_CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD` 和 `APPLE_TEAM_ID`。GitHub Actions 会为两个 Mac DMG 分别签名、公证并验证票据。手动触发的验证构建使用临时签名。
 
 ```powershell
 npm ci

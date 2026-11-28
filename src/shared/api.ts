@@ -118,6 +118,7 @@ export const diagnosticSchema = z.enum(['system', 'network', 'routes', 'trace'])
 export type Diagnostic = z.infer<typeof diagnosticSchema>
 export type DiagnosticSection = { kind?: 'endpoints'; title: string; text?: string; columns?: string[]; rows?: string[][] }
 export type HostRegistration = { address: string; fields: [string, string][]; notice?: string }
+export type AppUpdate = { version: string; installer: string }
 export type EditorDocument = Pick<FileEdit, 'path' | 'text'>
 export type EditorApi = {
   platform: NodeJS.Platform
@@ -129,6 +130,9 @@ export type EditorApi = {
 
 export interface DesktopApi {
   platform: NodeJS.Platform
+  appUpdateVersion(): Promise<string | null>
+  checkAppUpdate(): Promise<AppUpdate | null>
+  openAppUpdates(): Promise<void>
   workspace(): Promise<Workspace>
   saveHost(host: HostInput, secret?: Secret): Promise<Host>
   removeHost(id: string): Promise<void>

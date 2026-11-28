@@ -20,6 +20,20 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Require credentials for notarized macOS releases
+        shell: bash
+        env:
+          HAS_CERTIFICATE: ${{ secrets.MACOS_CSC_LINK != '' }}
+          HAS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CSC_KEY_PASSWORD != '' }}
+          HAS_APPLE_ID: ${{ secrets.APPLE_ID != '' }}
+          HAS_APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD != '' }}
+          HAS_APPLE_TEAM: ${{ secrets.APPLE_TEAM_ID != '' }}
+        run: |
+          if [[ "$HAS_CERTIFICATE" != true || "$HAS_CERTIFICATE_PASSWORD" != true ||
+                "$HAS_APPLE_ID" != true || "$HAS_APPLE_PASSWORD" != true || "$HAS_APPLE_TEAM" != true ]]; then
+            echo "::error::Configure MACOS_CSC_LINK, MACOS_CSC_KEY_PASSWORD, APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD and APPLE_TEAM_ID before publishing."
+            exit 1
+          fi
       - name: Create a draft for verified packages
         env:
           GH_TOKEN: ${{ github.token }}
@@ -36,9 +50,9 @@ jobs:
 
           - Windows 提供 x64 和 ARM64 安装版（`setup`）与便携版（`portable`）。便携数据保存在可执行文件旁的 `EzShell Data`。
           - macOS 13 或更新版本可使用 DMG。Intel 芯片 Mac 下载 `x64`，Apple 芯片 Mac 下载 `arm64`。
-          - macOS 包使用临时签名，未通过 Apple 公证。
+          - macOS 包使用 Developer ID 签名，并附带 Apple 公证票据。
           - Termius 个人 Vault 同步使用 EzShell 自带的登录和加密实现，各平台均可独立运行。
-          - 顶栏的「Termius」按钮可直接登录，登录后从同一入口打开个人 Vault。
+          - 安装版启动时检查新版本，也可以在设置中手动检查。发现更新后可从顶栏打开 GitHub Releases。
           EOF
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
             --title "EzShell $version" --notes-file "$RUNNER_TEMP/ezshell-release-notes.md"
@@ -89,8 +103,43 @@ jobs:
         if: matrix.platform == 'macos'
         run: chmod +x node_modules/node-pty/prebuilds/darwin-${{ matrix.arch }}/spawn-helper
       - run: npm run package:${{ matrix.task }} -- --${{ matrix.arch }}
+        if: matrix.platform != 'macos' || !startsWith(github.ref, 'refs/tags/v')
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Build Developer ID-signed macOS package
+        if: matrix.platform == 'macos' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          CSC_LINK: ${{ secrets.MACOS_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MACOS_CSC_KEY_PASSWORD }}
+        run: |
+          config="$RUNNER_TEMP/ezshell-signed.json"
+          node - "$config" <<'NODE'
+          const { writeFileSync } = require('node:fs')
+          const config = require('./package.json').build
+          delete config.mac.identity
+          config.mac.hardenedRuntime = true
+          config.mac.forceCodeSigning = true
+          config.dmg = { ...config.dmg, sign: true }
+          writeFileSync(process.argv[2], JSON.stringify(config))
+          NODE
+          npm run package:mac -- --${{ matrix.arch }} --config "$config"
+      - name: Notarize and verify the macOS DMG
+        if: matrix.platform == 'macos' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          dmg="release/EzShell-$version-macos-${{ matrix.arch }}.dmg"
+          codesign --verify --strict "$dmg"
+          xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" \
+            --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait --timeout 15m
+          xcrun stapler staple "$dmg"
+          xcrun stapler validate "$dmg"
+          spctl --assess --type open --context context:primary-signature "$dmg"
       - name: Verify Termius crypto in Electron
         shell: bash
         env:

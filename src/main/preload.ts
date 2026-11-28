@@ -4,6 +4,9 @@ import type { DesktopApi, SessionEvent, TermiusView, Transfer } from '../shared/
 const invoke = (method: string, ...args: unknown[]) => ipcRenderer.invoke('workbench:' + method, ...args)
 const api: DesktopApi = {
   platform: process.platform,
+  appUpdateVersion: () => invoke('appUpdateVersion'),
+  checkAppUpdate: () => invoke('checkAppUpdate'),
+  openAppUpdates: () => invoke('openAppUpdates'),
   workspace: () => invoke('workspace'),
   saveHost: (...args) => invoke('saveHost', ...args),
   removeHost: id => invoke('removeHost', id),

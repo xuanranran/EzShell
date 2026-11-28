@@ -19,6 +19,7 @@ import { traceRoute } from './diagnostics'
 import { lookupHostRegistration } from './host-registration'
 import { EditorWindows } from './editor-windows'
 import { resumeTermius, termiusResumeSchema } from './termius-api'
+import { appUpdateTarget, checkAppUpdate, releasesPage } from './app-updates'
 
 const rendererPath = path.join(__dirname, '../renderer/index.html')
 const isRendererUrl = rendererSource(rendererPath)
@@ -50,11 +51,11 @@ let sessions: Sessions | undefined
 
 // Keep the old Chromium profile, workspace and OS-encrypted credentials in place on upgrade.
 const appData = app.getPath('appData')
+const portableDirectory = app.isPackaged && process.platform === 'win32' && process.env.PORTABLE_EXECUTABLE_DIR
 if (app.getPath('userData') === path.join(appData, app.getName())) {
   const legacy = path.join(appData, 'Shell Workbench')
-  const portable = app.isPackaged && process.platform === 'win32' && process.env.PORTABLE_EXECUTABLE_DIR
-  if (portable) {
-    const profile = path.join(portable, 'EzShell Data')
+  if (portableDirectory) {
+    const profile = path.join(portableDirectory, 'EzShell Data')
     mkdirSync(profile, { recursive: true })
     app.setPath('userData', profile)
   } else if (!existsSync(app.getPath('userData')) && existsSync(legacy)) {
@@ -214,6 +215,20 @@ async function start() {
   const empty = z.tuple([])
   const id = z.tuple([uuid])
   const at = z.tuple([uuid, remotePath])
+  const updateTarget = appUpdateTarget(app.isPackaged, process.platform, process.arch, !!portableDirectory)
+  const updateVersion = updateTarget ? app.getVersion() : null
+  let pendingUpdate: ReturnType<typeof checkAppUpdate> | undefined
+  let updateTag: string | undefined
+  handle('appUpdateVersion', empty, () => updateVersion)
+  handle('checkAppUpdate', empty, () => {
+    if (!updateTarget || !updateVersion) return null
+    return pendingUpdate ??= checkAppUpdate(updateVersion, updateTarget, windowAbort.signal)
+      .then(update => { updateTag = update?.version; return update })
+      .finally(() => { pendingUpdate = undefined })
+  })
+  handle('openAppUpdates', empty, () => {
+    if (updateTarget) return shell.openExternal(updateTag ? `${releasesPage}/tag/v${updateTag}` : releasesPage)
+  })
 
   handle('workspace', empty, () => store.workspace)
   handle('answerHostTrust', z.tuple([uuid, z.boolean()]), (id, trusted) => { trustRequests.get(id)?.(trusted) })

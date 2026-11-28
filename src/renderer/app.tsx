@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { Cable, Check, CircleHelp, Cloud, Download, FolderOpen, HardDrive, Keyboard, KeyRound, LayoutGrid, Minimize2, Plus, Search, Settings2, ShieldAlert, Trash2, X } from 'lucide-react'
-import { localShellSchema, shellLabels, type DesktopApi, type Host, type HostInput, type HostTrust, type ImportedTheme, type ImportResult, type ImportSource, type LibraryView, type LocalShell, type QuickCommand, type Resources, type Secret, type TermiusHost, type TermiusView, type Transfer, type Workspace } from '../shared/api'
+import { ArrowUpCircle, Cable, Check, CircleHelp, Cloud, Download, FolderOpen, HardDrive, Keyboard, KeyRound, LayoutGrid, Minimize2, Plus, Search, Settings2, ShieldAlert, Trash2, X } from 'lucide-react'
+import { localShellSchema, shellLabels, type AppUpdate, type DesktopApi, type Host, type HostInput, type HostTrust, type ImportedTheme, type ImportResult, type ImportSource, type LibraryView, type LocalShell, type QuickCommand, type Resources, type Secret, type TermiusHost, type TermiusView, type Transfer, type Workspace } from '../shared/api'
 import { TerminalPane, cleanError, type Tab, type TermControl } from './terminal'
 import { importedColors, themes } from './themes'
 import { Inspector } from './inspector'
@@ -25,6 +25,7 @@ type DialogState = (
   | { kind: 'connections' }
   | { kind: 'shortcuts' }
   | { kind: 'settings' }
+  | { kind: 'updates'; fromSettings?: true }
   | { kind: 'localFiles' | 'downloadFolder' }
   | { kind: 'remoteFiles'; id: string }
   | { kind: 'trace'; host: string }
@@ -42,6 +43,7 @@ type QuickPage = { id: string; kind: 'quick' }
 type ConnectionSlot = Tab | QuickPage
 type DiagnosticPage = { id: string; kind: 'diagnostic'; sessionId: string; pane: DiagnosticPane; processOrder?: 'cpu' | 'memoryKiB' }
 type Page = QuickPage | DiagnosticPage | Tab
+type UpdateStatus = { version: string; checking?: boolean; available?: AppUpdate | null; error?: string }
 const isTerminal = (page: Page): page is Tab => !('kind' in page)
 const quickPage = (): QuickPage => ({ id: crypto.randomUUID(), kind: 'quick' })
 const termiusKey = (account: string, id: string) => JSON.stringify(['termius', account.toLowerCase(), id])
@@ -61,6 +63,7 @@ export function App() {
   const [recent, setRecent] = useState(readRecent)
   const recorded = useRef(new Set<string>())
   const [termius, setTermius] = useState<TermiusView>()
+  const [updates, setUpdates] = useState<UpdateStatus>()
   const [sources, setSources] = useState<ImportSource[]>()
   const [dialog, setDialog] = useState<DialogState>()
   const [connectionClip, setConnectionClip] = useState<ConnectionClipboard>()
@@ -106,6 +109,15 @@ export function App() {
   const refresh = () => api().workspace().then(setWorkspace)
   const detect = () => api().findFinalShell().then(setSources).catch(error => { setSources([]); message(error) })
   const returnToManager = () => setDialog(dialog?.fromManager ? { kind: 'connections' } : undefined)
+
+  async function refreshAppUpdate(version: string) {
+    setUpdates(previous => ({ version, checking: true, available: previous?.available }))
+    try {
+      setUpdates({ version, available: await api().checkAppUpdate() })
+    } catch (error) {
+      setUpdates(previous => ({ version, available: previous?.available, error: cleanError(error) }))
+    }
+  }
 
   async function pasteConnection(parent: string) {
     const clip = connectionClip
@@ -154,6 +166,9 @@ export function App() {
     void api().localShells().then(setShells).catch(message)
     void api().finalShellThemes().then(setInstalledThemes).catch(message)
     void api().downloadFolder().then(setDownloadFolder).catch(message)
+    void api().appUpdateVersion().then(version => {
+      if (version) void refreshAppUpdate(version)
+    }).catch(() => {})
     void detect()
     let updated = false
     const unsubscribeTermius = api().onTermius(view => { updated = true; setTermius(view) })
@@ -480,6 +495,8 @@ export function App() {
     <header className="titlebar">
       <div className="brand"><img className="brand-mark" src={logo} alt="" /><strong>EzShell</strong></div>
       <div className="title-actions">
+        {updates?.available && <button className="text-button" title={`EzShell v${updates.available.version} 可用`}
+          onClick={() => setDialog({ kind: 'updates' })}><ArrowUpCircle size={16} /> 有新版本</button>}
         <button className="text-button" onClick={() => setDialog({ kind: 'cloud' })}><Cloud size={16} /> FinalShell 云同步</button>
         <button className="text-button" title={termius?.email ? '打开 Termius 个人 Vault' : '登录 Termius'}
           onClick={() => setDialog({ kind: 'termius' })}><Cloud size={16} /> Termius</button>
@@ -686,6 +703,10 @@ export function App() {
           }}>{Object.entries(mouseActions).map(([action, text]) => <option key={action} value={action}>{text}</option>)}</select></label>)}
       </div>
       <div className="settings-resources">
+        {updates && <button className="muted-button" onClick={() => {
+          setDialog({ kind: 'updates', fromSettings: true })
+          if (!updates.checking) void refreshAppUpdate(updates.version)
+        }}><ArrowUpCircle size={15} /> 检查更新</button>}
         <button className="muted-button" onClick={() => setDialog({ kind: 'shortcuts' })}><Keyboard size={15} /> 快捷键</button>
         <button className="muted-button" onClick={() => setDialog({ kind: 'resources', mode: 'keys' })}><KeyRound size={15} /> 密钥管理</button>
         <button className="muted-button" onClick={() => setDialog({ kind: 'resources', mode: 'proxies' })}><Cable size={15} /> 代理服务器</button>
@@ -695,6 +716,18 @@ export function App() {
           <Download size={16} /> 导出备份
         </button>
         <button className="accent-button" onClick={() => setDialog(undefined)}>完成</button>
+      </div>
+    </Modal>}
+    {dialog?.kind === 'updates' && updates && <Modal title="应用更新"
+      onClose={() => setDialog(dialog.fromSettings ? { kind: 'settings' } : undefined)}>
+      <p className="muted">当前版本 v{updates.version}</p>
+      <p role="status">{updates.checking ? '正在检查更新…' : updates.error ??
+        (updates.available ? `EzShell v${updates.available.version} 可用。` : '已是最新版本。')}</p>
+      {updates.available && <p className="muted mono">{updates.available.installer}</p>}
+      <div className="dialog-actions">
+        <button className="muted-button" disabled={updates.checking} onClick={() => void refreshAppUpdate(updates.version)}>重新检查</button>
+        {(updates.available || updates.error) && <button className="accent-button"
+          onClick={() => void api().openAppUpdates().catch(message)}>打开 GitHub Releases</button>}
       </div>
     </Modal>}
     {dialog?.kind === 'shortcuts' && <ShortcutDialog bindings={bindings} onClose={() => setDialog({ kind: 'settings' })}
