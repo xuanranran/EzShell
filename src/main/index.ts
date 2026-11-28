@@ -1,6 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, safeStorage, shell, type IpcMainEvent, type IpcMainInvokeEvent, type NativeImage } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { z } from 'zod'
@@ -105,8 +105,7 @@ async function start() {
   })
   const window = mainWindow
   const windowAbort = new AbortController()
-  const oldDownloads = path.join(app.getPath('desktop'), 'Workbench 下载')
-  const defaultDownloads = existsSync(oldDownloads) ? oldDownloads : path.join(app.getPath('desktop'), 'EzShell 下载')
+  const defaultDownloads = path.join(app.getPath('desktop'), 'Zsdownload')
   const downloadFolder = () => store.downloadFolder ?? defaultDownloads
   window.removeMenu()
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
