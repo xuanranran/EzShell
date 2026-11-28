@@ -35,7 +35,7 @@ export function fileMenu(window: BrowserWindow, kind?: FileEntry['kind'], tree =
         separator, item('设置外部编辑器…', 'editor'),
       ] },
       separator, item('复制路径', 'copy'), ...transferActions, separator, item('下载', 'download', selected),
-      item('准备拖出到本机', 'dragOut', selection.exportable), item('上传…', 'upload'),
+      item('上传…', 'upload'),
       item('打包传输…', 'archive', single), separator,
       { label: '新建', submenu: [item('文件夹', 'mkdir'), item('文件', 'createFile')] },
       item('重命名…', 'rename', single), item('删除…', 'delete', selected), item('快速删除（rm 命令）', 'quickDelete', selected),

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, safeStorage, shell, type IpcMainEvent, type IpcMainInvokeEvent, type NativeImage } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, safeStorage, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
@@ -20,6 +20,7 @@ import { lookupHostRegistration } from './host-registration'
 import { EditorWindows } from './editor-windows'
 import { resumeTermius, termiusResumeSchema } from './termius-api'
 import { appUpdateTarget, checkAppUpdate, readAppUpdateNotes, releasesPage } from './app-updates'
+import { startNativeFileDrag } from './native-file-drag'
 import { clearWindowsUpdate, downloadWindowsUpdate, launchWindowsUpdate } from './windows-updates'
 
 const rendererPath = path.join(__dirname, '../renderer/index.html')
@@ -626,7 +627,7 @@ async function start() {
     })
     return confirm.response === 1
   }
-  handle('upload', z.tuple([uuid, remotePath, z.array(localPath).min(1).max(50).optional(), z.literal('drop').optional()]), async (value, parent, files, source) => {
+  async function uploadFiles(value: string, parent: string, files?: string[]) {
     const sources = files ?? (await dialog.showOpenDialog(window, { title: '上传文件', properties: ['openFile'] })).filePaths
     if (!sources.length) return false
     const directory = await connections.directory(value, parent)
@@ -636,62 +637,24 @@ async function start() {
       if (!(await stat(local)).isFile()) throw new Error('请选择普通文件上传。')
       const name = basename.parse(path.basename(local))
       const overwrite = present.has(name)
-      if (overwrite && source !== 'drop' && !(await confirmOverwrite(name))) continue
+      if (overwrite && !(await confirmOverwrite(name))) continue
       await connections.transfer(value, local, path.posix.join(directory.path, name), true, overwrite)
       present.add(name)
       uploaded = true
     }
     return uploaded
-  })
-  handle('replaceDroppedFile', z.tuple([uuid, remotePath, localPath]), async (value, remote, local) => {
-    if (!(await stat(local)).isFile()) throw new Error('请拖入一个普通文件。')
-    await connections.transfer(value, local, remote, true, true)
-    return true
-  })
-  const exports = new Map<string, { directory: string; files: string[]; icon: NativeImage; expires: NodeJS.Timeout }>()
-  let preparations = 0
-  function clearExport(token: string) {
-    const staged = exports.get(token)
-    if (!staged) return
-    clearTimeout(staged.expires)
-    exports.delete(token)
-    void rm(staged.directory, { recursive: true, force: true }).catch(() => {})
   }
-  window.once('closed', () => { for (const token of exports.keys()) clearExport(token) })
-  handle('prepareFileDrag', z.tuple([uuid, remotePaths]), async (value, paths) => {
-    if (preparations >= 2 || preparations + exports.size >= 24) throw new Error('拖出任务较多，请稍后再试。')
-    preparations++
-    let directory: string | undefined
-    try {
-      directory = await mkdtemp(path.join(app.getPath('temp'), 'workbench-drag-'))
-      const files: string[] = []
-      for (const remote of new Set(paths)) {
-        const folder = path.join(directory, String(files.length))
-        await mkdir(folder)
-        const local = path.join(folder, downloadName(remote))
-        await connections.stageRemoteFile(value, remote, local)
-        files.push(local)
-      }
-      windowAbort.signal.throwIfAborted()
-      let icon = await app.getFileIcon(files[0], { size: 'normal' })
-      if (icon.isEmpty()) icon = await app.getFileIcon(process.execPath, { size: 'normal' })
-      windowAbort.signal.throwIfAborted()
-      const token = randomUUID()
-      const expires = setTimeout(() => clearExport(token), 30 * 60_000)
-      exports.set(token, { directory, files, icon, expires })
-      directory = undefined
-      return token
-    } finally {
-      preparations--
-      if (directory) await rm(directory, { recursive: true, force: true }).catch(() => {})
-    }
+  handle('upload', z.tuple([uuid, remotePath, z.array(localPath).min(1).max(50).optional(), z.literal('drop').optional()]),
+    (value, parent, files) => uploadFiles(value, parent, files))
+  handle('replaceDroppedFile', z.tuple([uuid, remotePath, localPath]), async (value, remote, local) => {
+    return uploadFiles(value, path.posix.dirname(remote), [local])
   })
-  listen('startFileDrag', id, token => {
-    const staged = exports.get(token)
-    if (staged) {
-      staged.expires.refresh()
-      window.webContents.startDrag({ file: staged.files[0], files: staged.files, icon: staged.icon })
-    }
+  let nativeDragging = false
+  handle('dragRemoteFiles', z.tuple([uuid, remotePaths]), async (value, paths) => {
+    if (nativeDragging) return
+    nativeDragging = true
+    try { await startNativeFileDrag(window, connections, value, paths, windowAbort.signal) }
+    finally { nativeDragging = false }
   })
   handle('download', at, async (value, remote) => {
     const target = downloadFolder()

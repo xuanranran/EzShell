@@ -14,4 +14,9 @@ module.exports = async function (context) {
     '-F', join(bundle, 'Frameworks'), '-framework', 'Foundation', '-framework', 'Sparkle',
     '-Wl,-rpath,@loader_path/../Frameworks', join(__dirname, 'macos-update.mm'),
     '-o', join(bundle, 'Resources', 'ezshell-sparkle.node')], { stdio: 'inherit' })
+  execFileSync('xcrun', ['clang++', '-std=c++17', '-fobjc-arc', '-bundle', '-undefined', 'dynamic_lookup',
+    '-arch', arch, '-mmacosx-version-min=13.0',
+    '-I', join(process.execPath, '..', '..', 'include', 'node'),
+    '-framework', 'AppKit', join(__dirname, 'macos-file-drag.mm'),
+    '-o', join(bundle, 'Resources', 'ezshell-file-drag.node')], { stdio: 'inherit' })
 }

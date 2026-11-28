@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type DragEvent, type MouseEvent } from 'react'
-import { ArrowDownToLine, ArrowUp, ArrowUpToLine, ChevronDown, ChevronRight, Folder, FolderPlus, Grip, RefreshCw, Search } from 'lucide-react'
+import { ArrowDownToLine, ArrowUp, ArrowUpToLine, ChevronDown, ChevronRight, Folder, FolderPlus, RefreshCw, Search } from 'lucide-react'
 import type { Directory, FileEntry, FileMenuAction, FileOpenPreferences, PermissionScope, Transfer } from '../shared/api'
 import { Modal } from './app'
 import { cleanError } from './terminal'
@@ -51,8 +51,6 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
   const [selected, setSelected] = useState<string[]>([])
   const [cut, setCut] = useState<string[]>([])
   const [dropTarget, setDropTarget] = useState<string>()
-  const [prepared, setPrepared] = useState<{ files: string; token: string }>()
-  const [preparing, setPreparing] = useState(false)
   const [changing, setChanging] = useState(false)
   const anchor = useRef<string | undefined>(undefined)
   const dragged = useRef<string[] | undefined>(undefined)
@@ -108,7 +106,6 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
       setHistory(previous => [result.path, ...previous.filter(path => path !== result.path)].slice(0, 20))
       currentPath.current = result.path
       setSelected([])
-      setPrepared(undefined)
       anchor.current = undefined
       cacheBranch(result)
     } catch (error) {
@@ -152,7 +149,6 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
 
   async function openItem(entry: FileEntry, path: string) {
     if (entry.kind !== 'file') { await enter(path); return }
-    setPrepared(undefined)
     const preferences = fileOpenPreferences()
     if (preferences.mode === 'system') await api().openRemote(id, path, 'system')
     else if (preferences.editor === 'external') await openInExternalEditor(path)
@@ -168,7 +164,6 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
     if (changePending.current) return
     changePending.current = true
     setChanging(true)
-    setPrepared(undefined)
     let refresh = true
     try {
       const result = await change()
@@ -201,18 +196,17 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
     }, [folder, ...paths.map(parent)])
   }
 
-  async function prepareDrag(paths: string[]) {
-    if (preparing || !paths.length) return
-    if (paths.length > 50) { onProblem('一次最多可拖出 50 个文件。'); return }
-    setPreparing(true)
-    setPrepared(undefined)
-    try { setPrepared({ files: JSON.stringify(paths), token: await api().prepareFileDrag(id, paths) }) }
-    catch (error) { onProblem(error) }
-    finally { setPreparing(false) }
-  }
-
   function startRemoteDrag(event: DragEvent, paths: string[]) {
     if (busy || changing || !paths.length) { event.preventDefault(); return }
+    const regularFiles = paths.every(path => directory?.entries.some(entry =>
+      entry.kind === 'file' && join(directory.path, entry.name) === path))
+    if (regularFiles && !event.shiftKey) {
+      event.preventDefault()
+      endDrag()
+      if (paths.length > 50) { onProblem('一次最多可拖出 50 个文件。'); return }
+      void api().dragRemoteFiles(id, paths).catch(onProblem)
+      return
+    }
     dragged.current = paths
     event.dataTransfer.effectAllowed = 'move'
     event.dataTransfer.setData(remoteDragType, '1')
@@ -266,7 +260,7 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
           if (files.length > 50) throw new Error('一次最多可拖入 50 个文件。')
           if (!files.length) return
           const destination = file ? parent(path) : path
-          void changeFiles(() => file && files.length === 1 ? api().replaceDroppedFile(id, path, files[0]) : api().upload(id, destination, files, 'drop'), [destination])
+          void changeFiles(() => api().upload(id, destination, files, 'drop'), [destination])
         } catch (error) { onProblem(error) }
       },
     }
@@ -296,7 +290,6 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
         break
       case 'cut': setCut(paths); break
       case 'paste': move(cut, entry?.kind === 'directory' ? path : folder, true); break
-      case 'dragOut': await prepareDrag(paths); break
       case 'download':
         for (const item of targets) {
           const name = join(folder, item.name)
@@ -414,9 +407,6 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
   const cutPaths = new Set(cut)
   const selectedEntries = (entries ?? []).filter(entry => selectedNames.has(entry.name))
   const selectedPaths = current ? selectedEntries.map(entry => join(current, entry.name)) : []
-  const dragKey = JSON.stringify(selectedPaths)
-  const dragToken = prepared?.files === dragKey ? prepared.token : undefined
-  const exportable = !!selectedPaths.length && selectedEntries.every(entry => entry.kind === 'file')
   function selectRow(event: MouseEvent, name: string) {
     const names = entries?.map(entry => entry.name) ?? []
     const first = anchor.current === undefined ? -1 : names.indexOf(anchor.current)
@@ -449,20 +439,14 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
         <button className="icon-button" title="新建目录" disabled={!current || busy} onClick={() => current && void applyMenu('mkdir', current, current)}><FolderPlus size={15} /></button>
         <button className="icon-button" title="下载选中项" disabled={!selectedPaths.length || busy || changing} onClick={() => current &&
           void applyMenu('download', current, current, undefined, false, selectedEntries).catch(onProblem)}><ArrowDownToLine size={15} /></button>
-        <button type="button" className="icon-button" title="准备拖出到本机" aria-label="准备拖出到本机"
-          disabled={!exportable || preparing || changing} onClick={() => void prepareDrag(selectedPaths)}><Grip size={15} /></button>
       </div>
       <label className="remote-filter"><Search size={14} /><input placeholder="筛选文件" aria-label="筛选文件" value={search}
         onChange={event => { setSearch(event.target.value); setSelected([]); anchor.current = undefined }} /></label>
       <label className="follow"><input type="checkbox" checked={following} onChange={event => setFollowing(event.target.checked)} />跟随终端目录</label>
     </div>
     {error && <p className="file-note field-error" role="alert">{error}</p>}
-    {(dragToken || preparing || cut.length > 0) && <div className="file-selection-tools">
+    {(cut.length > 0) && <div className="file-selection-tools">
       {cut.length > 0 && <span>已剪切 {cut.length} 项</span>}
-      {preparing && <span role="status">正在准备拖出…</span>}
-      {dragToken && <button type="button" className="muted-button" draggable onDragStart={event => {
-        event.preventDefault(); api().startFileDrag(dragToken)
-      }} title="拖到资源管理器或桌面"><Grip size={14} />拖到本机</button>}
     </div>}
     <div className="file-split">
       <nav className="remote-tree" aria-label="远程目录树" ref={treeView}>{treeNode('/', '/', 0)}</nav>
@@ -483,7 +467,7 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
           const path = join(current!, entry.name)
           const isSelected = selectedNames.has(entry.name)
           return <button className={`file-entry${isSelected ? ' selected' : ''}${path === dropTarget ? ' drag-target' : ''}${cutPaths.has(path) ? ' cut' : ''}`}
-          title={entry.name} key={entry.name} aria-pressed={isSelected} draggable
+          title={entry.kind === 'file' ? entry.name + ' · 拖到本机；Shift 拖动可移动到远程目录' : entry.name} key={entry.name} aria-pressed={isSelected} draggable
           {...(entry.kind === 'link' ? {} : dropHandlers(path, entry.kind === 'file'))}
           onDragStart={event => { if (!isSelected) setSelected([entry.name]); startRemoteDrag(event, isSelected ? selectedPaths : [path]) }}
           onDragEnd={endDrag}

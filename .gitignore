@@ -4,3 +4,5 @@ release/
 *.log
 .env*
 /test/
+/build/file-drag-windows/bin/
+/build/file-drag-windows/obj/

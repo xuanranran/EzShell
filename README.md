@@ -54,6 +54,8 @@ xattr -dr com.apple.quarantine "/Applications/EzShell.app" && open "/Application
 
 需要 Node.js 24 和 npm。
 
+打包 Windows 版还需要 .NET 8 SDK，用于构建原生文件拖放组件。安装包会携带该组件的运行环境。
+
 ```bash
 npm ci
 npm run start

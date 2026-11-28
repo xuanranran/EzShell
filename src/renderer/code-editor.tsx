@@ -41,8 +41,10 @@ const editorTheme = EditorView.theme({
   '.cm-scroller': { overflow: 'auto', fontFamily: 'var(--mono)', lineHeight: '1.55' },
   '.cm-content': { caretColor: '#f5a980' },
   '.cm-gutters': { color: '#929292', backgroundColor: '#191919', borderRight: '1px solid #303030' },
-  '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: '#222222' },
-  '&.cm-focused .cm-selectionBackground, .cm-selectionBackground': { backgroundColor: '#544035' },
+  '.cm-activeLine': { backgroundColor: '#ffffff0d' },
+  '.cm-activeLineGutter': { backgroundColor: '#222222' },
+  '.cm-selectionBackground': { backgroundColor: '#594438' },
+  '&.cm-focused .cm-selectionBackground': { backgroundColor: '#8d614c' },
   '.cm-cursor': { borderLeftColor: '#f5a980' },
 }, { dark: true })
 

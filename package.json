@@ -74,7 +74,11 @@
       "!node_modules/electron-sparkle/dist/electron_sparkle.darwin-*.node"
     ],
     "afterPack": "./build/after-pack.cjs",
+    "beforePack": "./build/before-pack.cjs",
     "win": {
+      "extraResources": [
+        { "from": "release/native-drag", "to": "native-drag", "filter": ["**/*"] }
+      ],
       "target": [
         "nsis",
         "portable"

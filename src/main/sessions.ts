@@ -11,7 +11,9 @@ import type { Diagnostic, DiagnosticSection, Directory, FileEdit, Forward, Host,
 import { checksum, Store } from './store'
 import { readPrivateKey } from './keys'
 import { localProgram } from './local-shells'
-import { publishDownload } from './desktop-files'
+import { downloadName, publishDownload } from './desktop-files'
+import type { DragFile } from './native-file-drag'
+import type { ServerResponse } from 'node:http'
 import { proxySocket } from './proxy'
 import type { NetworkSamplingState } from './network-endpoints'
 import { diagnosticReport, measureHost, readProcessDetails, readProcesses, traceRoute, type HostSamplingState, type ProcessSamplingState } from './diagnostics'
@@ -537,10 +539,52 @@ export class Sessions {
     return moved
   }
 
-  async stageRemoteFile(id: string, remote: string, local: string) {
+  async describeDragFiles(id: string, paths: string[]): Promise<DragFile[]> {
     const sftp = await this.sftp(id)
-    if (!(await remoteStat(sftp, remote))?.isFile()) throw new Error('只可将普通文件拖出到本机。')
-    await sftpVoid(done => sftp.fastGet(remote, local, {}, done))
+    const files: DragFile[] = []
+    const names = new Set<string>()
+    for (const remote of new Set(paths)) {
+      const info = await remoteStat(sftp, remote)
+      if (!info?.isFile() || !Number.isSafeInteger(info.size) || info.size < 0) throw new Error('只可将普通文件拖出到本机。')
+      const name = downloadName(remote)
+      if (names.has(name.toLowerCase())) throw new Error('选中文件的本机名称重复，请分开拖出。')
+      names.add(name.toLowerCase())
+      files.push({ remote, name, size: info.size, modified: info.mtime })
+    }
+    return files
+  }
+
+  async streamDragFile(id: string, file: DragFile, start: number, destination: ServerResponse, signal: AbortSignal) {
+    const cancelled = new AbortController()
+    const disconnected = () => { if (!destination.writableFinished) cancelled.abort() }
+    destination.once('close', disconnected)
+    const active = AbortSignal.any([signal, this.ssh(id).session.abort.signal, cancelled.signal])
+    const transfer: Transfer = { id: randomUUID(), sessionId: id, direction: 'download', name: file.name,
+      status: 'running', bytes: start, total: file.size }
+    this.progress({ ...transfer })
+    try {
+      active.throwIfAborted()
+      const sftp = await this.sftp(id)
+      const info = await remoteStat(sftp, file.remote)
+      if (!info?.isFile() || info.size !== file.size || info.mtime !== file.modified) throw new Error('远程文件已变化，请重新拖动。')
+      active.throwIfAborted()
+      const source = sftp.createReadStream(file.remote, { start })
+      let last = 0
+      source.on('data', (chunk: Buffer) => {
+        transfer.bytes += chunk.length
+        if (Date.now() - last >= 200) { last = Date.now(); this.progress({ ...transfer }) }
+      })
+      await pipeline(source, destination, { signal: active })
+      if (transfer.bytes !== file.size) throw new Error('远程文件传输不完整。')
+      transfer.status = 'done'
+    } catch (error) {
+      transfer.status = 'error'
+      transfer.error = active.aborted ? '文件拖放已取消或连接已断开。' : error instanceof Error ? error.message : String(error)
+      throw error
+    } finally {
+      destination.off('close', disconnected)
+      this.progress({ ...transfer })
+    }
   }
 
   async removeFile(id: string, file: string, directory: boolean) {
@@ -637,6 +681,7 @@ export class Sessions {
   }
 
   sshAddress(id: string) { return this.ssh(id).session.host!.host }
+  sshSignal(id: string) { return this.ssh(id).session.abort.signal }
 
   diagnostic(id: string, kind: Diagnostic) {
     const { session, client } = this.ssh(id)

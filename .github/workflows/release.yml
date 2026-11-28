@@ -111,6 +111,10 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      - uses: actions/setup-dotnet@v5
+        if: matrix.platform == 'windows'
+        with:
+          dotnet-version: '8.0.x'
       - name: Mark the bundled macOS PTY helper executable
         if: matrix.platform == 'macos'
         run: chmod +x node_modules/node-pty/prebuilds/darwin-${{ matrix.arch }}/spawn-helper
@@ -223,6 +227,11 @@ jobs:
           $actual = [BitConverter]::ToUInt16($bytes, $header + 4)
           $expected = if ('${{ matrix.arch }}' -eq 'arm64') { 0xaa64 } else { 0x8664 }
           if ($actual -ne $expected) { throw "Unexpected PE machine $actual" }
+          $helper = Join-Path $app.DirectoryName 'resources/native-drag/EzShell.FileDrag.exe'
+          if (!(Test-Path -LiteralPath $helper)) { throw 'Missing native file drag helper' }
+          $helperBytes = [IO.File]::ReadAllBytes($helper)
+          $helperHeader = [BitConverter]::ToInt32($helperBytes, 0x3c)
+          if ([BitConverter]::ToUInt16($helperBytes, $helperHeader + 4) -ne $expected) { throw 'Unexpected file drag helper architecture' }
           $version = node -p "require('./package.json').version"
           foreach ($edition in 'setup', 'portable') {
             $file = "release/EzShell-$version-windows-${{ matrix.arch }}-$edition.exe"
@@ -240,6 +249,9 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$bundle/Contents/Info.plist")" = \
             "https://github.com/xuanranran/EzShell/releases/latest/download/sparkle-macos-${{ matrix.arch }}.xml"
           resources="$PWD/$bundle/Contents/Resources"
+          ELECTRON_RUN_AS_NODE=1 "$bundle/Contents/MacOS/EzShell" -e \
+            'require("node:assert/strict").equal(typeof require(process.argv[1]).start, "function")' \
+            "$resources/ezshell-file-drag.node"
           ELECTRON_RUN_AS_NODE=1 "$bundle/Contents/MacOS/EzShell" -e \
             'require("node:assert/strict").equal(typeof require(process.argv[1]).install, "function")' \
             "$resources/ezshell-sparkle.node"

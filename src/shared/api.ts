@@ -76,7 +76,7 @@ export type HostTrust = { id: string; address: string; fingerprint: string; prev
 export type FileEntry = { name: string; kind: 'directory' | 'file' | 'link'; size: number; modified: number; mode?: number; user?: string; group?: string }
 export const fileKindSchema = z.enum(['directory', 'file', 'link'])
 export type FileMenuAction = 'refresh' | 'open' | 'editor' | 'copy' | 'download' | 'upload' |
-  'preferText' | 'preferSystem' | 'preferBuiltIn' | 'preferExternal' | 'archive' | 'rebuild' | 'mkdir' | 'createFile' | 'rename' | 'delete' | 'quickDelete' | 'permissions' | 'dragOut' | 'cut' | 'paste'
+  'preferText' | 'preferSystem' | 'preferBuiltIn' | 'preferExternal' | 'archive' | 'rebuild' | 'mkdir' | 'createFile' | 'rename' | 'delete' | 'quickDelete' | 'permissions' | 'cut' | 'paste'
 export const fileOpenPreferencesSchema = z.object({ mode: z.enum(['text', 'system']), editor: z.enum(['builtIn', 'external']) })
 export type FileOpenPreferences = z.infer<typeof fileOpenPreferencesSchema>
 export type ProcessMenuAction = 'details' | 'pid' | 'command' | 'executable'
@@ -209,8 +209,7 @@ export interface DesktopApi {
   replaceDroppedFile(id: string, remote: string, local: string): Promise<boolean>
   droppedFilePath(file: File): string
   moveRemoteFiles(id: string, sources: string[], folder: string): Promise<number>
-  prepareFileDrag(id: string, files: string[]): Promise<string>
-  startFileDrag(token: string): void
+  dragRemoteFiles(id: string, files: string[]): Promise<void>
   download(id: string, path: string): Promise<boolean>
   localPlaces(): Promise<LocalPlace[]>
   localDirectory(path: string): Promise<LocalDirectory>
