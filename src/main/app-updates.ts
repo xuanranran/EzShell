@@ -17,7 +17,7 @@ function isNewer(version: string, current: string) {
   return changed !== -1 && next[changed] > installed[changed]
 }
 
-function readRedirect(url: string, signal: AbortSignal): Promise<string | undefined> {
+export function readRedirect(url: string, signal: AbortSignal): Promise<string | undefined> {
   signal.throwIfAborted()
   return new Promise((resolve, reject) => {
     const request = net.request({ url, method: 'HEAD', credentials: 'omit', redirect: 'manual', cache: 'no-cache' })

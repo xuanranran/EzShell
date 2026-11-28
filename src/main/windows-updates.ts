@@ -9,7 +9,7 @@ import type { ReadableStream } from 'node:stream/web'
 import { net } from 'electron'
 import { z } from 'zod'
 import type { AppUpdate } from '../shared/api'
-import { releasesPage } from './app-updates'
+import { readRedirect, releasesPage } from './app-updates'
 
 const updateKey = createPublicKey({
   key: { kty: 'OKP', crv: 'Ed25519', x: Buffer.from('f35Lrn+XZddKOGIgtyWMJm4J4NTM3Mpd5SPR2OPZ+QY=', 'base64').toString('base64url') },
@@ -27,8 +27,14 @@ const cachedInstaller = (profile: string) => path.join(profile, 'app-update-cach
 export const clearWindowsUpdate = (profile: string) => rm(cachedInstaller(profile), { force: true }).catch(() => {})
 
 async function fetchAsset(url: string, signal: AbortSignal, description: string) {
-  const response = await net.fetch(url, { signal, credentials: 'omit', cache: 'no-cache' })
-  const finalUrl = new URL(response.url || url)
+  const location = await readRedirect(url, signal)
+  const target = new URL(location || url)
+  if (target.protocol !== 'https:' || !assetHosts.has(target.hostname)) {
+    throw new Error('GitHub Releases 未返回有效的' + description + '下载地址。')
+  }
+  // Electron net.fetch can return an empty Response.url even after a successful download.
+  const response = await net.fetch(target.href, { signal, credentials: 'omit', cache: 'no-cache', redirect: 'error' })
+  const finalUrl = new URL(response.url || target.href)
   if (!response.ok || finalUrl.protocol !== 'https:' || !assetHosts.has(finalUrl.hostname)) {
     await response.body?.cancel()
     throw new Error('无法从 GitHub Releases 取得' + description + '。')
