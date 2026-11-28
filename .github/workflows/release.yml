@@ -24,6 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Select macOS signing configuration
         id: signing
@@ -48,7 +49,6 @@ jobs:
       - name: Create a draft for verified packages
         env:
           GH_TOKEN: ${{ github.token }}
-          NOTARIZE: ${{ steps.signing.outputs.notarize }}
         shell: bash
         run: |
           version=$(node -p "require('./package.json').version")
@@ -57,20 +57,19 @@ jobs:
             test "$draft" = true
             exit 0
           fi
-          cat > "$RUNNER_TEMP/ezshell-release-notes.md" <<'EOF'
-          EzShell 是原 Shell Workbench 的新名称。
-
-          - Windows 提供 x64 和 ARM64 安装版（`setup`）与便携版（`portable`）。便携数据保存在可执行文件旁的 `EzShell Data`。
-          - macOS 13 或更新版本可使用 DMG。Intel 芯片 Mac 下载 `x64`，Apple 芯片 Mac 下载 `arm64`。
-          - Mac 用户需先手动安装此版本，后续可在 EzShell 中用 Sparkle 下载、验证、安装并重启。临时签名的版本首次打开时可能需要在「隐私与安全性」中允许。
-          - Termius 个人 Vault 同步使用 EzShell 自带的登录和加密实现，各平台均可独立运行。
-          - FinalShell 云同步支持用用户名和账号密码登录。安装版固定使用 EzShell 数据目录。
-          EOF
-          if [[ "$NOTARIZE" == true ]]; then
-            echo '- Mac 安装包已通过 Apple 公证。' >> "$RUNNER_TEMP/ezshell-release-notes.md"
-          else
-            echo '- Mac 安装包使用临时签名，Sparkle 更新包使用独立的 Ed25519 签名。' >> "$RUNNER_TEMP/ezshell-release-notes.md"
+          repository="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          previous=$(git describe --first-parent --tags --abbrev=0 --match 'v[0-9]*' "${GITHUB_REF_NAME}^" 2>/dev/null || true)
+          range="$GITHUB_REF_NAME"
+          if [[ -n "$previous" ]]; then
+            range="$previous..$GITHUB_REF_NAME"
           fi
+          {
+            printf '## Commits\n\n'
+            git log --format="- [%h]($repository/commit/%H) %s" "$range" --
+            if [[ -n "$previous" ]]; then
+              printf '\n[Full Changelog](%s/compare/%s...%s)\n' "$repository" "$previous" "$GITHUB_REF_NAME"
+            fi
+          } > "$RUNNER_TEMP/ezshell-release-notes.md"
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
             --title "EzShell $version" --notes-file "$RUNNER_TEMP/ezshell-release-notes.md"
 
