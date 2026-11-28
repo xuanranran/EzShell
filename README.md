@@ -14,6 +14,16 @@
 
 Windows 便携版把工作区及设置保存到程序旁的 `EzShell Data`。加密凭据由系统密钥保护，换电脑后需要重新录入。macOS 需要 13 或更新版本，DMG 内的应用使用临时签名，未通过 Apple 公证。
 
+### macOS 安装
+
+打开从 GitHub Releases 下载的 DMG，把 EzShell 拖到「应用程序」。如果 macOS 提示无法验证 EzShell，可以在终端运行以下命令，移除当前 EzShell 副本的下载隔离标记并打开应用。
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/EzShell.app" && open "/Applications/EzShell.app"
+```
+
+更新后如果再次出现同样的提示，可以再运行一次。
+
 ## 当前功能
 
 - SSH 连接分组与搜索，多标签会话，本地 PowerShell、Bash 或 Zsh 终端
