@@ -9,7 +9,24 @@ using ComDataObject = System.Runtime.InteropServices.ComTypes.IDataObject;
 
 namespace EzShell.FileDrag;
 
-internal sealed record OfferedFile(string Name, long Size, long Modified, string Url);
+internal sealed record OfferedFile(string Name, long Size, long Modified, string Url, bool Directory = false);
+
+// ComTypes.IStream hides HRESULT, so it cannot return S_FALSE at EOF.
+[ComVisible(true), Guid("0000000C-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface NativeStream
+{
+    [PreserveSig] int Read([Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 1)] byte[] buffer, int count, IntPtr read);
+    void Write([In, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 1)] byte[] buffer, int count, IntPtr written);
+    void Seek(long offset, int origin, IntPtr result);
+    void SetSize(long size);
+    void CopyTo(IStream target, long count, IntPtr read, IntPtr written);
+    void Commit(int flags);
+    void Revert();
+    void LockRegion(long offset, long count, int type);
+    void UnlockRegion(long offset, long count, int type);
+    void Stat(out STATSTG info, int flags);
+    void Clone(out NativeStream copy);
+}
 
 internal static class Native
 {
@@ -69,7 +86,7 @@ public sealed class DropSource : IDropSource
 
 /// <summary>Reads remote bytes only when the accepted drop target reads this stream.</summary>
 [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
-public sealed class RemoteStream : IStream, IDisposable
+public sealed class RemoteStream : NativeStream, IDisposable
 {
     private static readonly HttpClient Http = new(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
         { Timeout = Timeout.InfiniteTimeSpan };
@@ -83,11 +100,12 @@ public sealed class RemoteStream : IStream, IDisposable
 
     internal RemoteStream(OfferedFile file, DropSource source) { this.file = file; this.source = source; }
 
-    public void Read(byte[] buffer, int count, IntPtr read)
+    public int Read(byte[] buffer, int count, IntPtr read)
     {
         if (disposed) throw new ObjectDisposedException(nameof(RemoteStream));
         if (!source.Dropped) throw new COMException("A drop has not been accepted.", unchecked((int)0x8000000A));
-        int length = (int)Math.Min(count, file.Size - position);
+        if (count < 0 || count > buffer.Length) throw new ArgumentOutOfRangeException(nameof(count));
+        int length = (int)Math.Min(count, Math.Max(0, file.Size - position));
         int received = 0;
         if (length > 0)
         {
@@ -104,25 +122,33 @@ public sealed class RemoteStream : IStream, IDisposable
             }
             using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancelled.Token);
             idle.CancelAfter(TimeSpan.FromSeconds(60));
-            received = stream.ReadAsync(buffer.AsMemory(0, length), idle.Token).AsTask().GetAwaiter().GetResult();
-            if (received == 0) throw new IOException("Remote file ended unexpectedly.");
+            while (received < length)
+            {
+                int next = stream.ReadAsync(buffer.AsMemory(received, length - received), idle.Token).AsTask().GetAwaiter().GetResult();
+                if (next == 0) throw new IOException("Remote file ended unexpectedly.");
+                received += next;
+                idle.CancelAfter(TimeSpan.FromSeconds(60));
+            }
             position += received;
         }
         if (read != IntPtr.Zero) Marshal.WriteInt32(read, received);
+        return received == count ? 0 : 1;
     }
 
     public void Seek(long offset, int origin, IntPtr result)
     {
         long next = checked((origin switch { 0 => 0, 1 => position, 2 => file.Size, _ => throw new ArgumentException("Invalid seek origin.") }) + offset);
-        if (next < 0 || next > file.Size) throw new IOException("Invalid file offset.");
+        if (next < 0) throw new IOException("Invalid file offset.");
         if (next != position) { stream?.Dispose(); response?.Dispose(); stream = null; response = null; position = next; }
         if (result != IntPtr.Zero) Marshal.WriteInt64(result, position);
     }
     public void Stat(out STATSTG info, int flags) => info = new STATSTG { type = 2, cbSize = file.Size, pwcsName = (flags & 1) == 0 ? file.Name : null! };
-    public void Clone(out IStream copy) { var clone = new RemoteStream(file, source); clone.position = position; copy = clone; }
+    public void Clone(out NativeStream copy) { var clone = new RemoteStream(file, source); clone.position = position; copy = clone; }
     public void CopyTo(IStream target, long count, IntPtr read, IntPtr written)
     {
         long total = 0;
+        // cb is unsigned in COM; Shell uses UINT64_MAX to mean "to EOF".
+        count = (long)Math.Min(unchecked((ulong)count), (ulong)Math.Max(0, file.Size - position));
         byte[] buffer = new byte[65536];
         IntPtr amount = Marshal.AllocCoTaskMem(4);
         IntPtr output = Marshal.AllocCoTaskMem(4);
@@ -167,6 +193,7 @@ public sealed class RemoteFiles : ComDataObject, IDataObjectAsyncCapability, IDi
     private bool asynchronous = true;
     internal volatile bool Active;
     internal volatile bool Failed;
+    internal int FailureCode;
     internal RemoteFiles(OfferedFile[] files, DropSource source) { this.files = files; this.source = source; }
     private static FORMATETC Format(short id, TYMED type, int index = -1) => new() {
         cfFormat = id, dwAspect = DVASPECT.DVASPECT_CONTENT, tymed = type, lindex = index
@@ -182,23 +209,24 @@ public sealed class RemoteFiles : ComDataObject, IDataObjectAsyncCapability, IDi
             for (int i = 0; i < files.Length; i++)
             {
                 var block = bytes.AsSpan(4 + 592 * i, 592);
-                BinaryPrimitives.WriteUInt32LittleEndian(block, 0x80004064);
-                BinaryPrimitives.WriteUInt32LittleEndian(block[36..], 0x80);
+                BinaryPrimitives.WriteUInt32LittleEndian(block, files[i].Directory ? 0x80004024 : 0x80004064);
+                BinaryPrimitives.WriteUInt32LittleEndian(block[36..], files[i].Directory ? 0x10u : 0x80u);
                 BinaryPrimitives.WriteInt64LittleEndian(block[56..], DateTimeOffset.FromUnixTimeSeconds(files[i].Modified).ToFileTime());
                 BinaryPrimitives.WriteUInt32LittleEndian(block[64..], (uint)(files[i].Size >> 32));
                 BinaryPrimitives.WriteUInt32LittleEndian(block[68..], (uint)files[i].Size);
-                Encoding.Unicode.GetBytes(files[i].Name).CopyTo(block[72..]);
+                Encoding.Unicode.GetBytes(files[i].Name.Replace('/', '\\')).CopyTo(block[72..]);
             }
             medium = Native.Memory(bytes);
         }
         else if (format.cfFormat == Effect) medium = Native.Memory(BitConverter.GetBytes(1));
         else
         {
+            if (format.lindex < 0) throw new COMException("Specify a file index.", unchecked((int)0x80040068));
             if (!source.Dropped) throw new COMException("Waiting for drop.", unchecked((int)0x8000000A));
             var stream = new RemoteStream(files[format.lindex], source);
             lock (streams) streams.Add(stream);
             medium = new STGMEDIUM { tymed = TYMED.TYMED_ISTREAM,
-                unionmember = Marshal.GetComInterfaceForObject(stream, typeof(IStream)) };
+                unionmember = Marshal.GetComInterfaceForObject(stream, typeof(NativeStream)) };
         }
     }
     public int QueryGetData(ref FORMATETC format)
@@ -206,7 +234,8 @@ public sealed class RemoteFiles : ComDataObject, IDataObjectAsyncCapability, IDi
         if (format.dwAspect != DVASPECT.DVASPECT_CONTENT) return unchecked((int)0x8004006B);
         if ((format.cfFormat == Descriptor || format.cfFormat == Effect) && (format.tymed & TYMED.TYMED_HGLOBAL) != 0) return 0;
         if (format.cfFormat == Contents && (format.tymed & TYMED.TYMED_ISTREAM) != 0 &&
-            format.lindex >= 0 && format.lindex < files.Length) return 0;
+            format.lindex >= -1 && format.lindex < files.Length &&
+            (format.lindex < 0 || !files[format.lindex].Directory)) return 0;
         return unchecked((int)0x80040064);
     }
     public IEnumFORMATETC EnumFormatEtc(DATADIR direction)
@@ -231,7 +260,7 @@ public sealed class RemoteFiles : ComDataObject, IDataObjectAsyncCapability, IDi
     public int GetAsyncMode(out bool enabled) { enabled = asynchronous; return 0; }
     public int StartOperation(IntPtr context) { Active = true; return 0; }
     public int InOperation(out bool active) { active = Active; return 0; }
-    public int EndOperation(int result, IntPtr context, uint effect) { Failed = result < 0; Active = false; Dispose(); return 0; }
+    public int EndOperation(int result, IntPtr context, uint effect) { FailureCode = result; Failed = result < 0; Active = false; Dispose(); return 0; }
     public void Dispose() { lock (streams) { foreach (var stream in streams) stream.Dispose(); streams.Clear(); } }
 }
 
@@ -245,12 +274,14 @@ internal static class Program
         {
             Marshal.ThrowExceptionForHR(initialized);
             var files = JsonSerializer.Deserialize<OfferedFile[]>(Console.In.ReadToEnd(), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-            if (files == null || files.Length is < 1 or > 50) throw new InvalidDataException();
+            if (files == null || files.Length is < 1 or > 10000) throw new InvalidDataException();
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var file in files)
             {
                 var uri = new Uri(file.Url);
-                if (file.Name.Length is < 1 or > 259 || file.Name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
-                    file.Name is "." or ".." || file.Size < 0 || uri.Scheme != "http" || uri.Host != "127.0.0.1")
+                if (file.Name.Length is < 1 or > 259 || file.Name.Contains('\\') ||
+                    file.Name.Split('/').Any(part => string.IsNullOrEmpty(part) || part is "." or ".." || part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) ||
+                    !names.Add(file.Name) || file.Size < 0 || uri.Scheme != "http" || uri.Host != "127.0.0.1")
                     throw new InvalidDataException("Invalid drag file.");
             }
             // If the user released during process startup, cancel without reading any bytes.
@@ -260,9 +291,10 @@ internal static class Program
             int result = Native.DoDragDrop(data, source, 1, out uint effect);
             Marshal.ThrowExceptionForHR(result);
             while (data.Active) { Application.DoEvents(); Thread.Sleep(10); }
+            if (data.Failed) Console.Error.WriteLine($"Native file transfer failed (0x{data.FailureCode:X8}).");
             return data.Failed ? 1 : 0;
         }
-        catch (Exception) { Console.Error.WriteLine("Native file transfer failed."); return 1; }
+        catch (Exception error) { Console.Error.WriteLine($"Native file transfer failed (0x{error.HResult:X8})."); return 1; }
         finally { if (initialized >= 0) Native.OleUninitialize(); }
     }
 }

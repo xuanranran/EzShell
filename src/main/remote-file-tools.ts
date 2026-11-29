@@ -27,7 +27,7 @@ export function fileMenu(window: BrowserWindow, kind?: FileEntry['kind'], tree =
     Menu.buildFromTemplate(tree ? treeItems : [
       item('刷新', 'refresh'), separator,
       item('打开', 'open', single),
-      { label: '打开方式', enabled: file, submenu: [
+      { label: '打开方式', enabled: single && kind !== 'directory', submenu: [
         radio('文本编辑器', 'preferText', preferences.mode === 'text'), radio('系统关联', 'preferSystem', preferences.mode === 'system'),
       ] },
       { label: '选择文本编辑器', submenu: [

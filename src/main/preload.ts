@@ -87,6 +87,7 @@ const api: DesktopApi = {
     return () => { ipcRenderer.removeListener('workbench:transfer', callback) }
   },
   directory: (...args) => invoke('directory', ...args),
+  remoteKind: (...args) => invoke('remoteKind', ...args),
   completePath: (...args) => invoke('completePath', ...args),
   openEditor: (...args) => invoke('openEditor', ...args),
   mkdir: (...args) => invoke('mkdir', ...args),

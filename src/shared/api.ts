@@ -87,7 +87,7 @@ export type NetworkMenuAction = 'ip' | 'port' | 'trace'
 export type TabMenuAction = 'duplicate' | 'connect' | 'connectAll' | 'disconnect' | 'close' | 'closeOthers' | 'closeAll'
 export type TerminalMenuAction = 'copy' | 'paste' | 'pasteSelection' | 'find' | 'clear' | 'reconnect'
 export type Directory = { path: string; entries: FileEntry[] }
-export type FileEdit = { path: string; text: string; version: string }
+export type FileEdit = { path: string; target?: string; text: string; version: string }
 export type Transfer = { id: string; name: string; sessionId: string; direction: 'upload' | 'download'; destination?: string;
   status: 'running' | 'done' | 'error'; bytes: number; total: number; error?: string }
 export type Forward = { id: string; address: string; port: number; target: string; targetPort: number }
@@ -189,6 +189,7 @@ export interface DesktopApi {
   openTransfer(id: string, reveal: boolean): Promise<void>
   onTransfer(listener: (event: Transfer) => void): () => void
   directory(id: string, path: string): Promise<Directory>
+  remoteKind(id: string, path: string): Promise<'file' | 'directory'>
   completePath(id: string, parent: string, prefix: string, cwd?: string, showHidden?: boolean, fullPath?: boolean): Promise<{ name: string; directory: boolean; path?: string }[]>
   openEditor(id: string, path: string): Promise<void>
   mkdir(id: string, parent: string, name: string): Promise<void>

@@ -5,7 +5,7 @@ import path from 'node:path'
 import { app, type BrowserWindow } from 'electron'
 import type { Sessions } from './sessions'
 
-export type DragFile = { remote: string; name: string; size: number; modified: number }
+export type DragFile = { remote: string; name: string; size: number; modified: number; directory?: boolean; followLink?: boolean }
 
 const windowsHelpers = new WeakMap<BrowserWindow, () => ChildProcessWithoutNullStreams>()
 const resourcesFolder = () => app.isPackaged ? process.resourcesPath : path.resolve(__dirname, '../..', 'release')
@@ -49,16 +49,25 @@ export function prepareNativeFileDrag(window: BrowserWindow, signal: AbortSignal
  */
 export async function startNativeFileDrag(window: BrowserWindow, sessions: Sessions, id: string, paths: string[], signal: AbortSignal) {
   signal = AbortSignal.any([signal, sessions.sshSignal(id)])
-  const files = await sessions.describeDragFiles(id, paths)
+  const roots = await sessions.describeDragFiles(id, paths)
+  // Shell requires the directory descriptors before accepting a drop. This
+  // reads only names and attributes; streams are opened by the target later.
+  const files: DragFile[] = []
+  for (const root of roots) {
+    files.push(...(root.directory ? await sessions.describeDragTree(id, root, signal) : [root]))
+    if (files.length > 10000) throw new Error('拖出的目录包含超过 10000 个项目，请分批下载。')
+  }
   signal.throwIfAborted()
+  if (process.platform === 'win32' && files.some(file => file.name.length > 259)) throw new Error('目录内的相对路径过长，请进入子目录后分批拖出。')
   const ticket = randomBytes(32).toString('hex')
   const active = new Set<ServerResponse>()
   let closed = false
+  let transferProblem: string | undefined
   let timer: NodeJS.Timeout | undefined
   const server = createServer((request, response) => {
     const match = new RegExp('^/' + ticket + '/(\\d+)$').exec(request.url ?? '')
     const file = match && files[Number(match[1])]
-    if (!file || request.method !== 'GET' || request.headers.origin || closed) { response.writeHead(404).end(); return }
+    if (!file || file.directory || request.method !== 'GET' || request.headers.origin || closed) { response.writeHead(404).end(); return }
     const range = request.headers.range
     let start = 0
     if (range) {
@@ -78,7 +87,10 @@ export async function startNativeFileDrag(window: BrowserWindow, sessions: Sessi
       response.setHeader('Content-Range', 'bytes ' + start + '-' + (file.size - 1) + '/' + file.size)
     }
     active.add(response)
-    void sessions.streamDragFile(id, file, start, response, signal).catch(() => response.destroy())
+    void sessions.streamDragFile(id, file, start, response, signal).catch(error => {
+      if (!signal.aborted) transferProblem = error instanceof Error ? error.message : '无法读取远程文件。'
+      response.destroy()
+    })
       .finally(() => { active.delete(response); expire() })
   })
   const close = () => {
@@ -105,7 +117,7 @@ export async function startNativeFileDrag(window: BrowserWindow, sessions: Sessi
     const address = server.address()
     if (!address || typeof address === 'string') throw new Error('无法建立文件拖放通道。')
     const offered = files.map((file, index) => ({
-      name: file.name, size: file.size, modified: file.modified,
+      name: file.name, size: file.size, modified: file.modified, directory: !!file.directory,
       url: 'http://127.0.0.1:' + address.port + '/' + ticket + '/' + index,
     }))
     const resources = resourcesFolder()
@@ -115,22 +127,35 @@ export async function startNativeFileDrag(window: BrowserWindow, sessions: Sessi
       const child = take()
       const stop = () => child.kill()
       signal.addEventListener('abort', stop, { once: true })
+      let diagnostic = ''
+      const stderr = (chunk: Buffer) => { diagnostic = (diagnostic + chunk.toString()).slice(-2048) }
+      child.stderr.on('data', stderr)
       try {
         await new Promise<void>((resolve, reject) => {
           child.once('error', reject)
-          child.once('exit', code => code === 0 ? resolve() : reject(new Error('系统文件拖放未完成。')))
+          child.once('exit', code => {
+            if (code === 0 || signal.aborted) { resolve(); return }
+            const errorCode = /0x[0-9A-Fa-f]{8}/.exec(diagnostic)?.[0]
+            reject(new Error(transferProblem ?? '系统文件拖放未完成' + (errorCode ? '（' + errorCode + '）' : '（进程退出码 ' + code + '）') + '。'))
+          })
           child.stdin.end(JSON.stringify(offered))
         })
       } finally {
         child.kill()
         signal.removeEventListener('abort', stop)
+        child.stderr.off('data', stderr)
         close()
       }
     } else if (process.platform === 'darwin') {
       const native = require(path.join(resources, 'ezshell-file-drag.node')) as {
         start(handle: Buffer, files: string, done: (cancelled: boolean) => void): void
       }
-      native.start(window.getNativeWindowHandle(), JSON.stringify(offered), cancelled => cancelled ? close() : expire())
+      const promises = roots.map(root => {
+        const descriptor = offered.find(file => file.name === root.name)!
+        return root.directory ? { ...descriptor, entries: offered.filter(file => file.name.startsWith(root.name + '/'))
+          .map(file => ({ ...file, name: file.name.slice(root.name.length + 1) })) } : descriptor
+      })
+      native.start(window.getNativeWindowHandle(), JSON.stringify(promises), cancelled => cancelled ? close() : expire())
     } else throw new Error('当前系统尚不支持原生远程文件拖放。')
   } catch (error) {
     close()

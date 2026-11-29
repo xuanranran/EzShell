@@ -305,10 +305,11 @@ export class Sessions {
     const metadata = this.ssh(id).session.dragMetadata ??= new Map<string, DragFile>()
     // Reuse metadata already shown in the file list so drag startup needs no RTT.
     for (const file of list) {
-      if (!file.attrs.isFile() || /[\/\0]/.test(file.filename)) continue
+      if ((!file.attrs.isFile() && !file.attrs.isDirectory()) || /[\/\0]/.test(file.filename)) continue
       const remote = path.posix.join(directory, file.filename)
       metadata.delete(remote)
-      metadata.set(remote, { remote, name: downloadName(remote), size: file.attrs.size, modified: file.attrs.mtime })
+      metadata.set(remote, { remote, name: downloadName(remote), size: file.attrs.isDirectory() ? 0 : file.attrs.size,
+        modified: file.attrs.mtime, ...(file.attrs.isDirectory() && { directory: true }) })
       if (metadata.size > 5000) metadata.delete(metadata.keys().next().value!)
     }
     const entries = list.filter(file => file.filename !== '.' && file.filename !== '..' && !file.filename.includes('/'))
@@ -355,36 +356,56 @@ export class Sessions {
     } catch { return [] }
   }
 
+  async remoteKind(id: string, remote: string): Promise<'file' | 'directory'> {
+    const sftp = await this.sftp(id)
+    const info = await sftpCall<import('ssh2').Stats>(done => sftp.stat(remote, done))
+      .catch(() => { throw new Error('无法访问该项目的目标，请检查符号链接和读取权限。') })
+    if (info.isDirectory()) return 'directory'
+    if (info.isFile()) return 'file'
+    throw new Error('该项目不是可打开的文件或文件夹。')
+  }
+
+  private async editableTarget(sftp: SFTPWrapper, remote: string) {
+    const info = await sftpCall<import('ssh2').Stats>(done => sftp.lstat(remote, done))
+    return info.isSymbolicLink() ? sftpCall<string>(done => sftp.realpath(remote, done)) : remote
+  }
+
   async readFile(id: string, remote: string): Promise<FileEdit> {
     const sftp = await this.sftp(id)
-    const contents = await this.readText(sftp, remote)
-    return { path: remote, text: new TextDecoder('utf-8', { fatal: true }).decode(contents), version: checksum(contents) }
+    const target = await this.editableTarget(sftp, remote)
+    const contents = await this.readText(sftp, target)
+    return { path: remote, ...(target !== remote && { target }), text: new TextDecoder('utf-8', { fatal: true }).decode(contents), version: checksum(contents) }
   }
 
   async verifyRegularFile(id: string, remote: string, limit: number) {
     const sftp = await this.sftp(id)
-    const info = await sftpCall<import('ssh2').Stats>(done => sftp.lstat(remote, done))
+    const target = await this.editableTarget(sftp, remote)
+    const info = await sftpCall<import('ssh2').Stats>(done => sftp.lstat(target, done))
     if (!info.isFile() || !Number.isFinite(info.size) || info.size > limit) throw new Error('请选择符合预览大小限制的常规文件。')
   }
 
   async writeFile(id: string, file: FileEdit) {
     const sftp = await this.sftp(id)
     if (Buffer.byteLength(file.text) > maxText) throw new Error('文本编辑器仅支持 1 MB 以内的文件。')
-    const previous = await this.readText(sftp, file.path)
+    const target = await this.editableTarget(sftp, file.path)
+    if (target !== (file.target ?? file.path)) throw new Error('文件或符号链接的目标已改变，请重新打开后再编辑。')
+    const previous = await this.readText(sftp, target)
     if (checksum(previous) !== file.version) throw new Error('远程文件自打开后已变化。请重新打开后再编辑。')
-    const meta = await sftpCall<import('ssh2').Stats>(done => sftp.lstat(file.path, done))
-    const temp = path.posix.join(path.posix.dirname(file.path), '.shell-workbench-' + randomUUID())
+    const meta = await sftpCall<import('ssh2').Stats>(done => sftp.lstat(target, done))
+    const temp = path.posix.join(path.posix.dirname(target), '.shell-workbench-' + randomUUID())
     try {
       await sftpVoid(done => sftp.writeFile(temp, Buffer.from(file.text), { flag: 'wx', mode: meta.mode & 0o777 }, done))
-      await sftpVoid(done => sftp.ext_openssh_rename(temp, file.path, done))
+      if (await this.editableTarget(sftp, file.path) !== target) throw new Error('文件或符号链接的目标已改变，请重新打开后再编辑。')
+      await sftpVoid(done => sftp.ext_openssh_rename(temp, target, done))
     } finally {
       await sftpVoid(done => sftp.unlink(temp, done)).catch(() => {})
     }
+    return { ...file, version: checksum(Buffer.from(file.text)) }
   }
 
   private async readText(sftp: SFTPWrapper, remote: string) {
     const info = await sftpCall<import('ssh2').Stats>(done => sftp.lstat(remote, done))
-    if (!info.isFile() || info.size > maxText) throw new Error('只能编辑 1 MB 以内的常规文本文件。')
+    if (!info.isFile() || !Number.isSafeInteger(info.size) || info.size < 0 || info.size > maxText) throw new Error('只能编辑 1 MB 以内的常规文本文件。')
     const stream = sftp.createReadStream(remote)
     const chunks: Buffer[] = []
     let count = 0
@@ -550,15 +571,18 @@ export class Sessions {
   }
 
   async describeDragFiles(id: string, paths: string[]): Promise<DragFile[]> {
-    if (!paths.length || paths.length > 50) throw new Error('一次最多可拖出 50 个文件。')
+    if (!paths.length || paths.length > 50) throw new Error('一次最多可拖出 50 个文件或文件夹。')
     const sftp = await this.sftp(id)
     const { session } = this.ssh(id)
     const files = await Promise.all([...new Set(paths)].map(async remote => {
       const cached = session.dragMetadata?.get(remote)
       if (cached && Number.isSafeInteger(cached.size) && cached.size >= 0) return cached
-      const info = await remoteStat(sftp, remote)
-      if (!info?.isFile() || !Number.isSafeInteger(info.size) || info.size < 0) throw new Error('只可将普通文件拖出到本机。')
-      return { remote, name: downloadName(remote), size: info.size, modified: info.mtime }
+      let info = await remoteStat(sftp, remote)
+      const followLink = info?.isSymbolicLink()
+      if (followLink) info = await sftpCall<import('ssh2').Stats>(done => sftp.stat(remote, done))
+      if (!info || (!info.isFile() && !info.isDirectory()) || !Number.isSafeInteger(info.size) || info.size < 0) throw new Error('只可拖出普通文件或文件夹。')
+      return { remote, name: downloadName(remote), size: info.isDirectory() ? 0 : info.size, modified: info.mtime,
+        ...(info.isDirectory() && { directory: true }), ...(followLink && { followLink: true }) }
     }))
     const names = new Set<string>()
     for (const { name } of files) {
@@ -566,6 +590,41 @@ export class Sessions {
       names.add(name.toLowerCase())
     }
     return files
+  }
+
+  async describeDragTree(id: string, root: DragFile, signal: AbortSignal): Promise<DragFile[]> {
+    const sftp = await this.sftp(id)
+    let count = 0
+    const walk = async (file: DragFile, ancestors: Set<string>, depth: number): Promise<DragFile[]> => {
+      signal.throwIfAborted()
+      if (++count > 10000 || depth > 32) throw new Error('拖出的目录过大或层级过深，请分批下载。')
+      if (!file.directory) return [file]
+      const canonical = await sftpCall<string>(done => sftp.realpath(file.remote, done))
+      if (ancestors.has(canonical)) throw new Error('文件夹包含循环符号链接，无法拖出。')
+      const parents = new Set([...ancestors, canonical])
+      const children = (await listDirectory(sftp, file.remote)).filter(entry => entry.filename !== '.' && entry.filename !== '..')
+      const names = new Set<string>()
+      const output: DragFile[] = [file]
+      for (let offset = 0; offset < children.length; offset += 8) {
+        const batch = await Promise.all(children.slice(offset, offset + 8).map(async entry => {
+          if (!entry.filename || /[\/\0]/.test(entry.filename)) throw new Error('目录包含无效文件名。')
+          const name = downloadName(entry.filename)
+          if (names.has(name.toLowerCase())) throw new Error('目录包含转换后同名的文件，请分开下载。')
+          names.add(name.toLowerCase())
+          const remote = path.posix.join(file.remote, entry.filename)
+          const followLink = entry.attrs.isSymbolicLink()
+          const info = followLink ? await sftpCall<import('ssh2').Stats>(done => sftp.stat(remote, done)) : entry.attrs
+          if ((!info.isFile() && !info.isDirectory()) || !Number.isSafeInteger(info.size) || info.size < 0) {
+            throw new Error('目录包含不可下载的特殊文件。')
+          }
+          return { remote, name: file.name + '/' + name, size: info.isDirectory() ? 0 : info.size,
+            modified: info.mtime, ...(info.isDirectory() && { directory: true }), ...(followLink && { followLink: true }) }
+        }))
+        for (const child of batch) output.push(...await walk(child, parents, depth + 1))
+      }
+      return output
+    }
+    return walk(root, new Set(), 0)
   }
 
   async streamDragFile(id: string, file: DragFile, start: number, destination: ServerResponse, signal: AbortSignal) {
@@ -579,7 +638,7 @@ export class Sessions {
     try {
       active.throwIfAborted()
       const sftp = await this.sftp(id)
-      const info = await remoteStat(sftp, file.remote)
+      const info = file.followLink ? await sftpCall<import('ssh2').Stats>(done => sftp.stat(file.remote, done)) : await remoteStat(sftp, file.remote)
       if (!info?.isFile() || info.size !== file.size || info.mtime !== file.modified) throw new Error('远程文件已变化，请重新拖动。')
       active.throwIfAborted()
       const source = sftp.createReadStream(file.remote, { start })

@@ -21,6 +21,12 @@ static void SendEvent(napi_env env, napi_value callback, void *, void *data) {
 @property(nonatomic, strong) NSURL *destination;
 @property(nonatomic, copy) void (^completion)(NSError *);
 @property(nonatomic) unsigned long long written;
+@property(nonatomic, strong) NSArray<NSDictionary *> *pending;
+@property(nonatomic) NSUInteger next;
+@property(nonatomic, strong) NSDictionary *current;
+@property(nonatomic, strong) NSURL *currentPath;
+- (void)finish:(NSError *)error;
+- (void)startNext;
 @end
 
 @interface EzShellPromiseDrag : NSObject <NSDraggingSource>
@@ -77,16 +83,41 @@ static NSMutableSet<EzShellPromiseDrag *> *liveDrags;
   self.partial = [[url URLByDeletingLastPathComponent] URLByAppendingPathComponent:
     [@".ezshell-drag-" stringByAppendingString:NSUUID.UUID.UUIDString]];
   NSError *error = nil;
-  BOOL created = [NSData.data writeToURL:self.partial options:NSDataWritingWithoutOverwriting error:&error];
+  BOOL directory = [self.file[@"directory"] boolValue];
+  BOOL created = directory ? [NSFileManager.defaultManager createDirectoryAtURL:self.partial withIntermediateDirectories:NO attributes:nil error:&error] :
+    [NSData.data writeToURL:self.partial options:NSDataWritingWithoutOverwriting error:&error];
   if (!created) { [self finish:error]; return; }
-  self.output = [NSFileHandle fileHandleForWritingToURL:self.partial error:&error];
-  if (!self.output) { [self finish:error]; return; }
+  self.pending = directory ? self.file[@"entries"] : @[self.file];
+  self.next = 0;
   NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
   config.timeoutIntervalForRequest = 60;
   config.timeoutIntervalForResource = 7 * 24 * 60 * 60;
   config.connectionProxyDictionary = @{};
   self.session = [NSURLSession sessionWithConfiguration:config delegate:self delegateQueue:NSOperationQueue.mainQueue];
-  [[self.session dataTaskWithURL:[NSURL URLWithString:self.file[@"url"]]] resume];
+  [self startNext];
+}
+- (void)startNext {
+  BOOL directory = [self.file[@"directory"] boolValue];
+  while (self.next < self.pending.count) {
+    self.current = self.pending[self.next++];
+    self.currentPath = directory ? [self.partial URLByAppendingPathComponent:self.current[@"name"]] : self.partial;
+    NSError *error = nil;
+    if ([self.current[@"directory"] boolValue]) {
+      if (![NSFileManager.defaultManager createDirectoryAtURL:self.currentPath withIntermediateDirectories:NO attributes:nil error:&error]) {
+        [self finish:error]; return;
+      }
+      continue;
+    }
+    if (directory && ![NSData.data writeToURL:self.currentPath options:NSDataWritingWithoutOverwriting error:&error]) {
+      [self finish:error]; return;
+    }
+    self.output = [NSFileHandle fileHandleForWritingToURL:self.currentPath error:&error];
+    if (!self.output) { [self finish:error]; return; }
+    self.written = 0;
+    [[self.session dataTaskWithURL:[NSURL URLWithString:self.current[@"url"]]] resume];
+    return;
+  }
+  [self finish:nil];
 }
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         newRequest:(NSURLRequest *)request completionHandler:(void (^)(NSURLRequest *))completion { completion(nil); }
@@ -94,7 +125,7 @@ static NSMutableSet<EzShellPromiseDrag *> *liveDrags;
         completionHandler:(void (^)(NSURLSessionResponseDisposition))completion {
   BOOL valid = [response isKindOfClass:NSHTTPURLResponse.class] &&
     ((NSHTTPURLResponse *)response).statusCode == 200 &&
-    response.expectedContentLength == [self.file[@"size"] longLongValue];
+    response.expectedContentLength == [self.current[@"size"] longLongValue];
   completion(valid ? NSURLSessionResponseAllow : NSURLSessionResponseCancel);
 }
 - (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
@@ -104,10 +135,17 @@ static NSMutableSet<EzShellPromiseDrag *> *liveDrags;
 }
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
   if (!self.completion) return;
-  if (!error && self.written != [self.file[@"size"] unsignedLongLongValue]) {
+  if (!error && self.written != [self.current[@"size"] unsignedLongLongValue]) {
     error = [NSError errorWithDomain:@"EzShellFileDrag" code:2 userInfo:@{NSLocalizedDescriptionKey: @"The file transfer was incomplete."}];
   }
-  [self finish:error];
+  if (error) { [self finish:error]; return; }
+  NSError *closeError = nil;
+  [self.output closeAndReturnError:&closeError];
+  self.output = nil;
+  if (closeError) { [self finish:closeError]; return; }
+  [NSFileManager.defaultManager setAttributes:@{NSFileModificationDate: [NSDate dateWithTimeIntervalSince1970:[self.current[@"modified"] doubleValue]]}
+    ofItemAtPath:self.currentPath.path error:nil];
+  [self startNext];
 }
 - (void)finish:(NSError *)error {
   if (!self.completion) return;
@@ -120,6 +158,7 @@ static NSMutableSet<EzShellPromiseDrag *> *liveDrags;
   if (error && self.partial) [NSFileManager.defaultManager removeItemAtURL:self.partial error:nil];
   [self.session invalidateAndCancel];
   self.session = nil;
+  self.pending = nil;
   void (^completion)(NSError *) = self.completion;
   self.completion = nil;
   self.owner.activeTransfers--;
@@ -137,7 +176,7 @@ static napi_value Start(napi_env env, napi_callback_info info) {
     napi_get_cb_info(env, info, &count, arguments, nullptr, nullptr);
     if (count != 3 || ![NSThread isMainThread] ||
         napi_get_buffer_info(env, arguments[0], &handle, &handleSize) != napi_ok || handleSize != sizeof(void *) ||
-        napi_get_value_string_utf8(env, arguments[1], nullptr, 0, &bytes) != napi_ok || bytes > 128 * 1024 ||
+        napi_get_value_string_utf8(env, arguments[1], nullptr, 0, &bytes) != napi_ok || bytes > 8 * 1024 * 1024 ||
         napi_typeof(env, arguments[2], &callbackType) != napi_ok || callbackType != napi_function) {
       napi_throw_type_error(env, nullptr, "Invalid native drag request.");
       return nullptr;
@@ -174,13 +213,36 @@ static napi_value Start(napi_env env, napi_callback_info info) {
           !name.length || [name containsString:@"/"] || [name isEqualToString:@"."] || [name isEqualToString:@".."]) {
         napi_throw_type_error(env, nullptr, "Invalid drag file endpoint."); return nullptr;
       }
+      if ([file[@"directory"] boolValue]) {
+        NSArray *entries = file[@"entries"];
+        if (![entries isKindOfClass:NSArray.class] || entries.count > 10000) {
+          napi_throw_type_error(env, nullptr, "Invalid drag folder."); return nullptr;
+        }
+        NSMutableSet *names = [NSMutableSet set];
+        for (NSDictionary *entry in entries) {
+          if (![entry isKindOfClass:NSDictionary.class] || ![entry[@"name"] isKindOfClass:NSString.class] ||
+              ![entry[@"url"] isKindOfClass:NSString.class] || ![entry[@"size"] isKindOfClass:NSNumber.class]) {
+            napi_throw_type_error(env, nullptr, "Invalid drag folder entry."); return nullptr;
+          }
+          NSString *relative = entry[@"name"];
+          NSURL *endpoint = [NSURL URLWithString:entry[@"url"]];
+          BOOL unsafe = !relative.length || [relative hasPrefix:@"/"] || [relative containsString:@"\\"] ||
+            ![endpoint.scheme isEqualToString:@"http"] || ![endpoint.host isEqualToString:@"127.0.0.1"] ||
+            ![endpoint.port isEqual:url.port] || [names containsObject:relative.lowercaseString];
+          for (NSString *component in [relative componentsSeparatedByString:@"/"]) {
+            unsafe |= !component.length || [component isEqualToString:@"."] || [component isEqualToString:@".."];
+          }
+          if (unsafe) { napi_throw_type_error(env, nullptr, "Unsafe drag folder entry."); return nullptr; }
+          [names addObject:relative.lowercaseString];
+        }
+      }
       EzShellFilePromise *delegate = [EzShellFilePromise new];
       delegate.file = file;
       delegate.owner = source;
       [delegates addObject:delegate];
-      NSFilePromiseProvider *provider = [[NSFilePromiseProvider alloc] initWithFileType:@"public.data" delegate:delegate];
+      NSFilePromiseProvider *provider = [[NSFilePromiseProvider alloc] initWithFileType:[file[@"directory"] boolValue] ? @"public.folder" : @"public.data" delegate:delegate];
       NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:provider];
-      NSImage *image = [NSWorkspace.sharedWorkspace iconForFileType:name.pathExtension];
+      NSImage *image = [NSWorkspace.sharedWorkspace iconForFileType:[file[@"directory"] boolValue] ? @"public.folder" : name.pathExtension];
       [item setDraggingFrame:NSMakeRect(location.x, location.y, 32, 32) contents:image];
       [items addObject:item];
     }

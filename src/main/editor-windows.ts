@@ -26,7 +26,7 @@ export class EditorWindows {
       const content = editorText.parse(text)
       editor.saving = true
       try {
-        await connections.writeFile(editor.session, { ...editor.file, text: content })
+        editor.file = await connections.writeFile(editor.session, { ...editor.file, text: content })
         editor.dirty = false
       } finally { editor.saving = false }
     })

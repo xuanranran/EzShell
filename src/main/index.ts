@@ -496,6 +496,7 @@ async function start() {
   listen('data', z.tuple([uuid, z.string().max(1024 * 1024)]), (value, data) => connections.write(value, data))
   listen('resize', z.tuple([uuid, cols, rows]), (value, width, height) => connections.resize(value, width, height))
   handle('directory', z.tuple([uuid, z.union([remotePath, z.literal('')])]), (...args) => connections.directory(...args))
+  handle('remoteKind', at, (...args) => connections.remoteKind(...args))
   const completionPath = z.string().max(4096).refine(value => !value.includes('\0'))
   handle('completePath', z.tuple([uuid, completionPath, completionPath, remotePath.optional(), z.boolean().optional(), z.boolean().optional()]), (...args) => connections.completePath(...args))
   handle('openEditor', at, (session, remote) => editors.open(session, remote, windowAbort.signal))
