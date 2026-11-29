@@ -130,9 +130,10 @@ export function TraceDialog({ host, onClose }: { host: string; onClose(): void }
     void api().traceHost(host).then(value => { if (active) setReport(value) }, error => { if (active) setError(cleanError(error)) })
     return () => { active = false }
   }, [host])
-  return <Modal title={`路由追踪 · ${host}`} className="trace-dialog" wide onClose={onClose}>
+  return <Modal title={`本机路由追踪（直连探测）· ${host}`} className="trace-dialog" wide onClose={onClose}>
+    <p className="muted">遵循本机系统路由，不使用 SSH 配置中的代理或跳板；此结果不能判断代理是否生效。</p>
     <RouteTraceResults key={host} host={host} report={report} error={error}
-      status={report ? undefined : '正在从本机追踪路由…'} />
+      status={report ? undefined : '正在从本机进行直连探测…'} />
   </Modal>
 }
 

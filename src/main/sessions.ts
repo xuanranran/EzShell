@@ -15,6 +15,7 @@ import { downloadName, publishDownload } from './desktop-files'
 import type { DragFile } from './native-file-drag'
 import type { ServerResponse } from 'node:http'
 import { proxySocket } from './proxy'
+import { ConnectionRoute } from './connection-route'
 import type { NetworkSamplingState } from './network-endpoints'
 import { diagnosticReport, measureHost, readProcessDetails, readProcesses, traceRoute, type HostSamplingState, type ProcessSamplingState } from './diagnostics'
 import { RemoteFileEdits } from './remote-file-edits'
@@ -26,6 +27,7 @@ type Session = {
   id: string; phase: 'opening' | 'ready' | 'closed'; stream?: ClientChannel; terminal?: IPty
   host?: Host; localShell?: LocalShell; abort: AbortController; trace?: Promise<DiagnosticSection[]>
   sampling: HostSamplingState; monitoring?: Promise<HostStats>
+  connection: ConnectionRoute; responseMs?: number; responseAt?: number
   processSampling?: ProcessSamplingState; processList?: ReturnType<typeof readProcesses>
   networkSampling?: NetworkSamplingState; networkReport?: ReturnType<typeof diagnosticReport>
   cloud?: CloudSshSource
@@ -111,11 +113,11 @@ export class Sessions {
   async create(request: SessionRequest, cloud?: CloudSshSource) {
     if (this.running.has(request.id)) throw new Error('会话 ID 已被占用。')
     if (this.running.size >= 48) throw new Error('已达到会话数量上限。')
-    const session: Session = { id: request.id, phase: 'opening', clients: [], forwarders: new Map(), abort: new AbortController(), sampling: {}, cloud }
+    const session: Session = { id: request.id, phase: 'opening', clients: [], forwarders: new Map(), abort: new AbortController(), sampling: {}, connection: new ConnectionRoute(), cloud }
     this.running.set(session.id, session)
     try {
       if (cloud || request.hostId) {
-        session.host = cloud?.host ?? this.store.host(request.hostId!)
+        session.host = { ...(cloud?.host ?? this.store.host(request.hostId!)) }
         await this.openSsh(session, session.host, request)
       } else await this.openLocal(session, request)
       session.cloud = undefined
@@ -144,7 +146,7 @@ export class Sessions {
   private async openSsh(session: Session, host: Host, request: SessionRequest) {
     let proxy: ClientChannel | undefined
     if (host.jumpId) {
-      const jump = this.store.host(host.jumpId)
+      const jump = { ...this.store.host(host.jumpId) }
       if (jump.jumpId) throw new Error('当前支持一层跳板机。请为跳板连接取消嵌套设置。')
       const jumpClient = await this.connect(session, jump)
       proxy = await new Promise<ClientChannel>((resolve, reject) => {
@@ -193,8 +195,9 @@ export class Sessions {
       config.passphrase = secret.passphrase
     }
     this.requireOpen(session)
-    if (host.proxyId && !sock) {
-      config.sock = await proxySocket(this.store.proxy(host.proxyId), await this.loadProxySecret(host.proxyId), host.host, host.port)
+    const proxy = host.proxyId && !sock ? { ...this.store.proxy(host.proxyId) } : undefined
+    if (proxy) {
+      config.sock = await proxySocket(proxy, await this.loadProxySecret(proxy.id), host.host, host.port)
       if (session.phase === 'closed') config.sock.destroy()
     } else config.sock = sock
     this.requireOpen(session)
@@ -236,7 +239,13 @@ export class Sessions {
     }
     return new Promise<Client>((resolve, reject) => {
       let connected = false
-      client.on('ready', () => { connected = true; resolve(client) })
+      client.on('ready', () => {
+        connected = true
+        if (proxy) session.connection.add({ kind: 'proxy', name: proxy.name, host: proxy.host, port: proxy.port,
+          protocol: proxy.kind === 'socks5' ? 'SOCKS5' : 'HTTP CONNECT' })
+        session.connection.add({ kind: host.id === session.host?.id ? 'target' : 'jump', name: host.name, host: host.host, port: host.port })
+        resolve(client)
+      })
       client.on('error', error => {
         if (connected) this.finish(session, error.message)
         else if (!verifyError && host.auth !== 'agent' && error.level === 'client-authentication') {
@@ -788,8 +797,17 @@ export class Sessions {
 
   async stats(id: string): Promise<HostStats> {
     const { session, client } = this.ssh(id)
-    session.monitoring ??= measureHost(client, session.abort.signal, session.sampling).finally(() => { session.monitoring = undefined })
+    session.monitoring ??= measureHost(client, session.abort.signal, session.sampling).then(info => {
+      session.responseMs = info.responseMs
+      session.responseAt = Date.now()
+      return info
+    }).finally(() => { session.monitoring = undefined })
     return session.monitoring
+  }
+
+  sessionConnection(id: string) {
+    const { session } = this.ssh(id)
+    return session.connection.read(session.abort.signal, session.responseMs, session.responseAt)
   }
 
   processes(id: string) {

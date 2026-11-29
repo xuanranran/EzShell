@@ -7,6 +7,7 @@ import { RouteTraceResults } from './route-trace'
 import { NetworkTable } from './network-table'
 import { DiagnosticDivider } from './diagnostic-divider'
 import { ResizableTable } from './column-widths'
+import { ConnectionStatus } from './connection-status'
 
 export const diagnosticTitles = { system: '系统信息', network: '网络', processes: '进程', routes: '路由' }
 export type DiagnosticPane = keyof typeof diagnosticTitles
@@ -103,7 +104,7 @@ export function HostMonitor({ id, address, selected, visible, systemTarget, onOp
       </section>
       <section className="monitor-block monitor-graph">
         <button className="monitor-hit" aria-label="打开路由" aria-pressed={selected === 'routes'} onClick={() => onOpen('routes')} />
-        <div className="monitor-graph-head response-head"><span className="mono">{info.responseMs === undefined ? '—' : `${info.responseMs}ms`}</span><span>本机</span></div>
+        <div className="monitor-graph-head response-head" title="当前 SSH 请求响应时间，包含代理或跳板链路及远端处理耗时。"><span className="mono">{info.responseMs === undefined ? '—' : `${info.responseMs}ms`}</span><span>SSH 响应</span></div>
         <Samples label="SSH 请求响应时间" data={latency} format={value => String(Math.round(value))} />
       </section>
       <section className="monitor-block monitor-mounts" aria-label="挂载路径" tabIndex={0}>
@@ -215,8 +216,8 @@ const processColumns: [SortField, string][] = [
 
 const processId = (process: HostProcess) => `${process.pid}:${process.started ?? ''}`
 
-export function DiagnosticView({ id, kind, address, viaRelay, disconnected, processOrder, active, onTrace }: {
-  id: string; kind: Exclude<DiagnosticPane, 'system'>; address?: string; viaRelay?: boolean; disconnected?: boolean; processOrder?: ProcessOrder;
+export function DiagnosticView({ id, kind, address, disconnected, processOrder, active, onTrace }: {
+  id: string; kind: Exclude<DiagnosticPane, 'system'>; address?: string; disconnected?: boolean; processOrder?: ProcessOrder;
   active: boolean; onTrace(host: string): void
 }) {
   const [report, setReport] = useState<DiagnosticSection[]>()
@@ -298,12 +299,14 @@ export function DiagnosticView({ id, kind, address, viaRelay, disconnected, proc
     {kind === 'processes' && <div className="diagnostic-tools process-tools">
       <label className="diagnostic-search"><Search size={14} /><input aria-label="筛选进程" placeholder="PID、名称或命令" value={query} onChange={event => setQuery(event.target.value)} /></label>
     </div>}
+    {route && <ConnectionStatus id={id} active={active} disconnected={disconnected} />}
     {route && <div className="diagnostic-tools route-tools">
       <select aria-label="路由视图" value={routeMode} disabled={disconnected} onChange={event => {
         pending.current = undefined
         setReport(undefined); setError(''); setBusy(true); setRouteMode(event.target.value === 'routes' ? 'routes' : 'trace')
-      }}><option value="trace">本机路由追踪</option><option value="routes">远端路由表</option></select>
-      {routeMode === 'trace' && <p className="diagnostic-target">本机 → <strong className="mono">{address}</strong>{viaRelay && <small>此处显示直达目标的探测结果，代理或跳板内的路径由其网络决定。</small>}</p>}
+      }}><option value="trace">本机路由追踪（直连探测）</option><option value="routes">远端路由表</option></select>
+      {routeMode === 'trace' && <div className="direct-trace-notice"><p className="diagnostic-target"><strong>直连探测</strong><span>本机 → <span className="mono">{address}</span></span></p>
+        <p>遵循本机系统路由，不使用 SSH 配置中的代理或跳板；此结果不能判断代理是否生效。</p></div>}
     </div>}
     {error && <p className="diagnostic-message field-error" role="alert">{error}</p>}
     {status && <p className="diagnostic-message muted" role="status">{status}</p>}

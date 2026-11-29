@@ -71,6 +71,9 @@ export type QuickInput = z.infer<typeof quickSchema>
 export type QuickCommand = QuickInput & { readonly id: string }
 export type Secret = z.infer<typeof secretSchema>
 export type SessionRequest = { id: string; hostId?: string; termiusHostId?: string; localShell?: LocalShell; secret?: Secret; rememberSecret?: boolean; cols: number; rows: number }
+export type ConnectionHop = { kind: 'proxy' | 'jump' | 'target'; name: string; host: string; port: number; protocol?: 'SOCKS5' | 'HTTP CONNECT' }
+export type ConnectionLatency = { status: 'ok' | 'unavailable'; milliseconds?: number; checkedAt: number }
+export type SessionConnection = { hops: ConnectionHop[]; proxyLatency?: ConnectionLatency; responseMs?: number; responseAt?: number }
 export type SessionEvent =
   | { id: string; kind: 'output'; data: Uint8Array | string }
   | { id: string; kind: 'status'; status: 'ready' | 'closed' | 'error'; message?: string; needsCredential?: boolean }
@@ -250,6 +253,7 @@ export interface DesktopApi {
   hostRegistration(host: string): Promise<HostRegistration>
   measureDownload(id: string): Promise<{ bytes: number; milliseconds: number }>
   stats(id: string): Promise<HostStats>
+  sessionConnection(id: string): Promise<SessionConnection>
   processes(id: string): Promise<HostProcess[]>
   processDetails(id: string, pid: number, started?: string): Promise<ProcessDetails>
   copySshAddress(id: string): Promise<void>

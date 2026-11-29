@@ -152,6 +152,7 @@ const api: DesktopApi = {
   hostRegistration: host => invoke('hostRegistration', host),
   measureDownload: id => invoke('measureDownload', id),
   stats: id => invoke('stats', id),
+  sessionConnection: id => invoke('sessionConnection', id),
   processes: id => invoke('processes', id),
   processDetails: (...args) => invoke('processDetails', ...args),
   copySshAddress: id => invoke('copySshAddress', id),

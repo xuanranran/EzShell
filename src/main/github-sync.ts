@@ -4,7 +4,7 @@ import path from 'node:path'
 import { z } from 'zod'
 import { githubSyncApp } from '../shared/github-app'
 import type { GitHubSyncResolution, GitHubSyncView, SyncPreferences } from '../shared/github-sync'
-import { beginGitHubDeviceLogin, finishGitHubDeviceLogin, GitHubSyncApi, GitHubSyncHttpError, GitHubSyncSetupError, repositoryName, type GitHubUser } from './github-sync-api'
+import { beginGitHubDeviceLogin, finishGitHubDeviceLogin, refreshGitHubDeviceAuth, githubAuthSchema, GitHubSyncApi, GitHubSyncHttpError, GitHubSyncSetupError, repositoryName, type GitHubAuth, type GitHubUser } from './github-sync-api'
 import { canonical, captureSyncChanges, deriveSyncKey, emptySyncDocument, mergeSyncDocuments, newSyncSalt, openSyncDocument,
   hasMassDeletion, parseSyncDocument, replaceSyncDocument, sealSyncDocument, syncClockIncludes, syncValues, type SyncDocument } from './sync-vault'
 import { SyncSnapshotAdapter, syncPreferencesSchema } from './sync-snapshot'
@@ -15,7 +15,7 @@ import type { FinalShellSession } from './finalshell-account'
 export const githubClientId = z.string().regex(/^Iv[\w.]{8,100}$/)
 export const githubAppSlug = z.string().regex(/^[a-z\d][a-z\d-]{1,99}$/)
 type Saved = { version: 1; safetyVersion: 1; device: string; automatic: boolean; clientId?: string; appSlug?: string;
-  auth?: { token: string; expires?: number }; user?: GitHubUser; key?: string; salt?: string; document: SyncDocument; lastSync?: number }
+  auth?: GitHubAuth; user?: GitHubUser; key?: string; salt?: string; document: SyncDocument; lastSync?: number }
 type Options = { directory: string; store: Store; protect(value: string): Promise<string>; unprotect(value: string): Promise<string>;
   open(url: string): Promise<void>; copyDeviceCode(code: string): void | Promise<void>;
   changed(view: GitHubSyncView): void; applied(preferences: SyncPreferences, resume: TermiusResume | undefined, changed: boolean,
@@ -39,6 +39,8 @@ export class GitHubSync {
   private applying = false
   private activeSync?: Promise<GitHubSyncView>
   private activePreparation?: Promise<GitHubSyncView>
+  private refreshing?: Promise<string>
+  private authNeedsSave = false
   private stopObserver?: () => void
   private readonly adapter: SyncSnapshotAdapter
   constructor(private readonly options: Options) {
@@ -62,7 +64,7 @@ export class GitHubSync {
       const protectedValue = z.string().max(32 * 1024 * 1024).parse(JSON.parse(await readFile(this.file(), 'utf8')))
       const raw = z.object({ version: z.literal(1), safetyVersion: z.literal(1).optional(), device: z.string().uuid(), automatic: z.boolean(),
         clientId: githubClientId.optional(), appSlug: githubAppSlug.optional(),
-        auth: z.object({ token: z.string().min(1).max(8192).regex(/^[!-~]+$/), expires: z.number().optional() }).optional(),
+        auth: githubAuthSchema.optional(),
         user: z.object({ id: z.number().int().positive(), login: z.string().regex(/^[a-z\d-]{1,39}$/i) }).optional(),
         key: z.string().optional(), salt: z.string().optional(), document: z.unknown(), lastSync: z.number().optional(),
       }).parse(JSON.parse(await this.options.unprotect(protectedValue)))
@@ -82,10 +84,31 @@ export class GitHubSync {
     this.poll.unref(); this.notify(); this.changed()
   }
   private signal() { return AbortSignal.any([this.options.signal, this.operations.signal]) }
-  private client(token = this.saved.auth?.token) {
-    if (!token) throw new Error('请先登录 GitHub。')
-    if (token === this.saved.auth?.token && this.saved.auth?.expires && Date.now() >= this.saved.auth.expires) throw new GitHubSyncHttpError(401)
-    return new GitHubSyncApi(token, this.signal(), this.options.fetcher)
+  private async accessToken(rejectedToken?: string): Promise<string> {
+    const auth = this.saved.auth
+    if (!auth) throw new Error('请先登录 GitHub。')
+    if (this.authNeedsSave) { await this.persist(); this.authNeedsSave = false }
+    if (rejectedToken && rejectedToken !== auth.token) return auth.token
+    if (!rejectedToken && (auth.expires === undefined || auth.expires > Date.now() + 60000)) return auth.token
+    // Legacy non-refreshable tokens remain usable until they actually expire.
+    if (!rejectedToken && !auth.refreshToken && auth.expires! > Date.now()) return auth.token
+    if (!this.refreshing) {
+      const signal = this.signal(), generation = this.generation
+      this.refreshing = (async () => {
+        const next = await refreshGitHubDeviceAuth(this.config().clientId, auth, signal, this.options.fetcher)
+        signal.throwIfAborted()
+        if (generation !== this.generation || this.saved.auth !== auth) throw new Error('GitHub 登录已改变，已取消续期。')
+        this.saved.auth = next
+        this.authNeedsSave = true
+        await this.persist()
+        this.authNeedsSave = false
+        return next.token
+      })().finally(() => { this.refreshing = undefined })
+    }
+    return this.refreshing
+  }
+  private async client() {
+    return new GitHubSyncApi(await this.accessToken(), this.signal(), this.options.fetcher, token => this.accessToken(token))
   }
   private persist() {
     const value = JSON.stringify(this.saved)
@@ -153,7 +176,7 @@ export class GitHubSync {
   }
   private async prepareRepository(openInstall = false) {
     if (!this.saved.user) throw new Error('请先登录 GitHub。')
-    try { await this.client().ensureRepository(this.saved.user, true) }
+    try { await (await this.client()).ensureRepository(this.saved.user, true) }
     catch (error) {
       if (openInstall && (error instanceof GitHubSyncSetupError || error instanceof GitHubSyncHttpError && error.status === 403)) await this.open('install')
       throw error
@@ -170,7 +193,7 @@ export class GitHubSync {
   unlock(password: string, remember: boolean) {
     return this.run(async () => {
       const signal = this.signal()
-      const api = this.client(), user = await api.user()
+      const api = await this.client(), user = await api.user()
       if (user.id !== this.saved.user?.id) throw new Error('GitHub 登录账号已变化，请重新登录。')
       await api.ensureRepository(user, !this.saved.lastSync)
       const remote = await api.readVault(user), salt = remote?.envelope.salt ?? this.saved.salt ?? newSyncSalt()
@@ -195,7 +218,7 @@ export class GitHubSync {
     return this.run(async () => {
       if (!this.key || !this.saved.salt || !this.saved.user) throw new Error('请先登入并解锁 GitHub 同步保险库。')
       this.phase = 'syncing'; this.error = undefined; this.notify()
-      const api = this.client(), user = this.saved.user
+      const api = await this.client(), user = this.saved.user
       await api.ensureRepository(user, direction === 'upload')
       const remote = await api.readVault(user)
       if (direction === 'download' && !remote) throw new Error('云端尚无同步文件，本机配置已保留。')
@@ -224,7 +247,7 @@ export class GitHubSync {
   private async performSync(resolution?: GitHubSyncResolution): Promise<GitHubSyncView> {
     if (!this.key || !this.saved.salt || !this.saved.user) throw new Error('请先登录并解锁同步保险库。')
     this.phase = 'syncing'; this.error = undefined; this.notify()
-    const api = this.client(), user = this.saved.user
+    const api = await this.client(), user = this.saved.user
     await api.ensureRepository(user, !this.saved.lastSync)
     for (let attempt = 0; attempt < 4; attempt++) {
       const remote = await api.readVault(user)
@@ -287,6 +310,7 @@ export class GitHubSync {
     return this.run(async () => {
       this.key?.fill(0); this.key = undefined
       const config = this.config(); this.saved = { version: 1, safetyVersion: 1, device: randomUUID(), automatic: false, clientId: config.clientId || undefined, appSlug: config.slug || undefined, document: emptySyncDocument() }
+      this.authNeedsSave = false
       this.phase = 'signedOut'; this.error = undefined; this.conflicts = undefined; this.review = undefined
       await this.persist(); this.notify(); return this.view()
     })

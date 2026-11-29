@@ -303,7 +303,7 @@ export function App() {
   function create(host?: Host, secret?: Secret, replace?: ConnectionSlot, keepOpen = false, rememberSecret = false) {
     const shell = (replace && isTerminal(replace) ? replace.localShell : undefined) ?? localShell
     addTab({ id: crypto.randomUUID(), title: host?.name ?? (shell === 'default' ? '本地终端' : shellLabels[shell]), hostId: host?.id,
-      address: host?.host, username: host?.username, viaRelay: !!(host?.jumpId || host?.proxyId),
+      address: host?.host, username: host?.username,
       localShell: host ? undefined : shell, secret, rememberSecret, status: 'opening' }, replace, keepOpen)
   }
 
@@ -617,7 +617,7 @@ export function App() {
             if (isTerminal(page) || page.kind !== 'diagnostic' || page.pane === 'system') return []
             const session = tabs.find(item => item.id === page.sessionId)
             return <div className="diagnostic-page" key={page.id} hidden={selectedPage.id !== page.id}>
-              <DiagnosticView id={page.sessionId} kind={page.pane} address={session?.address} viaRelay={session?.viaRelay}
+              <DiagnosticView id={page.sessionId} kind={page.pane} address={session?.address}
                 disconnected={session?.status !== 'ready'} processOrder={page.processOrder} active={selectedPage.id === page.id}
                 onTrace={host => setDialog({ kind: 'trace', host })} />
             </div>
@@ -888,7 +888,7 @@ export function Modal({ title, onClose, children, wide, className, busy }: {
   </dialog>
 }
 
-function HostDialog({ host, group, hosts, resources, onClose, onDelete, onSave }: {
+export function HostDialog({ host, group, hosts, resources, onClose, onDelete, onSave }: {
   host?: Host; group?: string; hosts: Host[]; resources: Resources; onClose(): void; onDelete(host: Host): void; onSave(host: HostInput, secret?: Secret): Promise<void>
 }) {
   const [draft, setDraft] = useState<HostInput>(host ?? { ...newProfile, group: group ?? '' })
@@ -905,14 +905,26 @@ function HostDialog({ host, group, hosts, resources, onClose, onDelete, onSave }
         secret ? draft.auth === 'key' ? { passphrase: secret } : { password: secret } : undefined)
     } catch (error) { setError(cleanError(error)); setSaving(false) }
   }
-  return <Modal title={host ? '编辑 SSH 连接' : '新建 SSH 连接'} onClose={onClose}>
+  return <Modal title={host ? '编辑 SSH 连接' : '新建 SSH 连接'} className="ssh-host-dialog" busy={saving} onClose={onClose}>
     <form onSubmit={submit}>
-      <div className="form-grid">
-        <label>名称<input autoFocus required value={draft.name} onChange={event => field('name', event.target.value)} placeholder="例如，开发服务器" /></label>
-        <label>分组<input value={draft.group} onChange={event => field('group', event.target.value)} placeholder="未分组" /></label>
-        <label>主机<input required value={draft.host} onChange={event => field('host', event.target.value)} placeholder="主机名或 IP" /></label>
-        <label>端口<input required type="number" min={1} max={65535} value={draft.port || ''} onChange={event => field('port', Number(event.target.value))} /></label>
-        <label>用户名<input required value={draft.username} onChange={event => field('username', event.target.value)} /></label>
+      <div className="ssh-host-body">
+      <fieldset className="ssh-host-fields" disabled={saving}>
+      <section className="ssh-form-section" aria-labelledby="ssh-connection-heading">
+        <h3 id="ssh-connection-heading">连接信息</h3>
+        <div className="ssh-name-row">
+          <label>名称<input data-initial-focus required value={draft.name} onChange={event => field('name', event.target.value)} placeholder="例如，开发服务器" /></label>
+          <label>分组 <span className="ssh-field-optional">可选</span><input list="ssh-host-groups" value={draft.group} onChange={event => field('group', event.target.value)} placeholder="默认文件夹" /></label>
+          <datalist id="ssh-host-groups">{[...new Set(hosts.map(item => item.group).filter(Boolean))].map(value => <option key={value} value={value} />)}</datalist>
+        </div>
+        <div className="ssh-address-row">
+          <label>主机<input required value={draft.host} onChange={event => field('host', event.target.value)} placeholder="主机名或 IP 地址" spellCheck={false} /></label>
+          <label>端口<input required type="number" min={1} max={65535} value={draft.port || ''} onChange={event => field('port', Number(event.target.value))} /></label>
+        </div>
+      </section>
+      <section className="ssh-form-section" aria-labelledby="ssh-auth-heading">
+        <h3 id="ssh-auth-heading">身份认证</h3>
+        <div className="ssh-auth-grid">
+        <label>用户名<input required value={draft.username} onChange={event => field('username', event.target.value)} placeholder="例如，root 或 ubuntu" autoComplete="off" spellCheck={false} /></label>
         <label>认证方式<select value={draft.auth} onChange={event => { field('auth', event.target.value as HostInput['auth']); setSecret('') }}>
           <option value="password">密码</option><option value="key">SSH 私钥</option><option value="agent">SSH Agent</option>
         </select></label>
@@ -924,24 +936,37 @@ function HostDialog({ host, group, hosts, resources, onClose, onDelete, onSave }
           <input value={draft.keyPath ?? ''} readOnly placeholder="选择私钥文件" />
           <button className="muted-button" type="button" onClick={() => api().keyFile().then(path => path && field('keyPath', path)).catch(error => setError(cleanError(error)))}>选择</button>
         </span></label>}
-        {draft.auth !== 'agent' && <label className="wide-field">{draft.auth === 'key' ? '保存私钥口令' : '保存密码'}
-          <input type="password" value={secret} onChange={event => setSecret(event.target.value)} placeholder="可选，留空时保留已存设置" autoComplete="off" />
+        {draft.auth !== 'agent' && <label className="wide-field">{draft.auth === 'key' ? '私钥口令' : '密码'} <span className="ssh-field-optional">可选</span>
+          <input type="password" value={secret} onChange={event => setSecret(event.target.value)} placeholder={host ? '留空保留已保存的凭据' : '留空可在连接时输入'} autoComplete="new-password" />
         </label>}
+        </div>
+        <p className="ssh-form-help">{draft.auth === 'agent' ? '使用本机 SSH Agent 中已加载的密钥。' : '填写的凭据将加密保存在本机。'}</p>
+      </section>
+      <section className="ssh-form-section" aria-labelledby="ssh-transport-heading">
+        <h3 id="ssh-transport-heading">连接方式</h3>
+        <div className="ssh-auth-grid">
         <label>跳板机<select value={draft.jumpId ?? ''} onChange={event => field('jumpId', event.target.value || undefined)}>
           <option value="">直接连接</option>{hosts.filter(item => item.id !== host?.id && !item.jumpId).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select></label>
         <label>代理服务器<select disabled={!!draft.jumpId} value={draft.jumpId ? '' : draft.proxyId ?? ''} onChange={event => field('proxyId', event.target.value || undefined)}>
           <option value="">无</option>{resources.proxies.map(proxy => <option key={proxy.id} value={proxy.id}>{proxy.name}</option>)}
         </select></label>
-        <label className="wide-field">远程终端 Shell<select value={draft.shell ?? ''} onChange={event => field('shell', (event.target.value || undefined) as HostInput['shell'])}>
+        </div>
+        <p className="ssh-form-help">{draft.jumpId ? '通过跳板机连接；代理沿用跳板机自身的设置。' : draft.proxyId ? 'SSH 与 SFTP 将通过所选代理连接。' : '使用本机网络直接连接 SSH 主机。'}</p>
+      </section>
+      <details className="ssh-advanced" open={!!host?.shell}>
+        <summary>高级设置<span>{draft.shell ?? '服务器默认 Shell'}</span></summary>
+        <label>远程终端 Shell<select value={draft.shell ?? ''} onChange={event => field('shell', (event.target.value || undefined) as HostInput['shell'])}>
           <option value="">服务器默认</option>{['bash', 'zsh', 'fish', 'sh', 'ash'].map(shell => <option key={shell}>{shell}</option>)}
         </select></label>
-      </div>
+      </details>
       {error && <p className="field-error" role="alert">{error}</p>}
+      </fieldset>
+      </div>
       <div className="dialog-actions">
-        {host && <button className="icon-button delete-profile" type="button" title="删除连接" onClick={() => onDelete(host)}><Trash2 size={17} /></button>}
-        <button type="button" className="muted-button" onClick={onClose}>取消</button>
-        <button className="accent-button" disabled={saving} type="submit">保存连接</button>
+        {host && <button className="icon-button delete-profile" disabled={saving} type="button" title="删除连接" onClick={() => onDelete(host)}><Trash2 size={17} /></button>}
+        <button type="button" className="muted-button" disabled={saving} onClick={onClose}>取消</button>
+        <button className="accent-button" disabled={saving} type="submit">{saving ? '保存中…' : '保存连接'}</button>
       </div>
     </form>
   </Modal>

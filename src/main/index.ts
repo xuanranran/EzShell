@@ -703,6 +703,7 @@ async function start() {
   handle('hostRegistration', z.tuple([sshHost]), host => lookupHostRegistration(host, windowAbort.signal))
   handle('measureDownload', id, value => connections.measureDownload(value))
   handle('stats', id, value => connections.stats(value))
+  handle('sessionConnection', id, value => connections.sessionConnection(value))
   handle('processes', id, value => connections.processes(value))
   handle('processDetails', z.tuple([uuid, z.number().int().min(1).max(2147483647), z.string().regex(/^\d{1,20}$/).optional()]),
     (...args) => connections.processDetails(...args))

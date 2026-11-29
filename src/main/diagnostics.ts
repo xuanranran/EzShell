@@ -378,7 +378,7 @@ export async function traceRoute(host: string, signal: AbortSignal): Promise<Dia
       const location = [...new Set((await Promise.all(addresses.map(locate))).filter(Boolean))].join(' / ')
       return [hop, addresses.join(', ') || '*', timings.join(' '), samples ? String(Math.round(missed * 100 / samples)) : '', location]
     }))
-    const title = `本机到 ${host} 的追踪`
+    const title = `本机到 ${host} 的直连探测（不经过 SSH 代理或跳板）`
     return [rows.length ? { title, columns: ['', 'IP', '延迟ms', '丢包%', '位置'], rows }
       : { title, text: '路由追踪未返回跳点。' }]
   }

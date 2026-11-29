@@ -13,7 +13,7 @@ import { cleanError } from './error-message'
 export { cleanError } from './error-message'
 
 const scrollbarTheme = { scrollbarSliderBackground: '#646464', scrollbarSliderHoverBackground: '#929292', scrollbarSliderActiveBackground: '#bba99f' }
-export type Tab = { id: string; title: string; hostId?: string; termiusHostId?: string; termiusAccount?: string; address?: string; username?: string; viaRelay?: boolean; localShell?: LocalShell; secret?: Secret; rememberSecret?: boolean; needsCredential?: boolean; status: 'opening' | 'ready' | 'closed' | 'error' }
+export type Tab = { id: string; title: string; hostId?: string; termiusHostId?: string; termiusAccount?: string; address?: string; username?: string; localShell?: LocalShell; secret?: Secret; rememberSecret?: boolean; needsCredential?: boolean; status: 'opening' | 'ready' | 'closed' | 'error' }
 export type TermControl = { write(data: Uint8Array | string): void; focus(): void; copy(): Promise<void>; paste(): Promise<void> }
 
 export const TerminalPane = forwardRef<TermControl, {
