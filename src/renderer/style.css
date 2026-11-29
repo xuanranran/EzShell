@@ -432,7 +432,7 @@ h1, h2, p { margin: 0 }
 .composer-options { display: grid; gap: 8px; padding: 4px 3px }
 .composer-options label { display: flex; align-items: center; gap: 6px }
 .shortcut { margin-left: 4px; color: var(--quiet); font-weight: 400 }
-.inspector-tabs { display: flex; border-bottom: 1px solid var(--line); height: 29px; flex-shrink: 0; padding: 0 7px; background: var(--surface) }
+.inspector-tabs { display: flex; border-bottom: 1px solid var(--line); height: 27px; flex-shrink: 0; padding: 0 7px; background: var(--surface) }
 .inspector-tabs button { border-radius: 0; min-width: 83px; color: #a9a9a9; display: flex; align-items: center; justify-content: center; gap: 6px; border-bottom: 2px solid transparent }
 .inspector-tabs button:hover { background: #212121 }
 .inspector-tabs button.selected { color: var(--text); border-bottom-color: var(--accent) }
@@ -453,12 +453,14 @@ h1, h2, p { margin: 0 }
 .row-text small { color: var(--quiet); margin-top: 2px }
 .history-command { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; margin-bottom: 3px; padding: 5px; color: var(--muted) }
 .history-command:hover { background: var(--surface); color: var(--text) }
-.files-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 5px; padding: 6px 8px }
+.files-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 4px; padding: 4px 8px }
 .file-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 5px }
+.file-tools .remote-path, .file-tools .remote-filter, .file-history > button { height: 24px; min-height: 24px }
 .file-tools .remote-path { flex: 1; min-width: 120px }
 .file-tools .remote-filter { width: 130px }
-.file-tools .remote-path input, .file-tools .remote-filter input { padding-block: 4px }
-.file-tools .icon-button { width: 26px; height: 26px }
+.file-tools .remote-path input, .file-tools .remote-filter input { height: 100%; padding-block: 2px }
+.file-tools .icon-button { width: 26px; height: 24px }
+.file-history > button { padding: 2px 10px }
 .file-selection-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 24px; color: var(--muted); font-size: 11px }
 .file-selection-tools button { cursor: grab; padding: 3px 7px; color: var(--accent) }
 .file-selection-tools button:active { cursor: grabbing }

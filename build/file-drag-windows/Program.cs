@@ -35,6 +35,11 @@ internal static class Native
     [DllImport("ole32.dll")] internal static extern int DoDragDrop(ComDataObject data, IDropSource source, uint allowed, out uint effect);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern uint RegisterClipboardFormat(string name);
     [DllImport("user32.dll")] internal static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("kernel32.dll")] internal static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool AttachThreadInput(uint thread, uint other, [MarshalAs(UnmanagedType.Bool)] bool attach);
     [DllImport("kernel32.dll")] internal static extern IntPtr GlobalAlloc(uint flags, UIntPtr bytes);
     [DllImport("kernel32.dll")] internal static extern IntPtr GlobalLock(IntPtr memory);
     [DllImport("kernel32.dll")] internal static extern bool GlobalUnlock(IntPtr memory);
@@ -273,9 +278,11 @@ internal static class Program
     private static int Main()
     {
         int initialized = Native.OleInitialize(IntPtr.Zero);
+        string stage = "initialize";
         try
         {
             Marshal.ThrowExceptionForHR(initialized);
+            stage = "descriptors";
             var files = JsonSerializer.Deserialize<OfferedFile[]>(Console.In.ReadToEnd(), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
             if (files == null || files.Length is < 1 or > 10000) throw new InvalidDataException();
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -291,13 +298,27 @@ internal static class Program
             if ((Native.GetAsyncKeyState(1) & 0x8000) == 0) return 0;
             var source = new DropSource();
             using var data = new RemoteFiles(files, source);
-            int result = Native.DoDragDrop(data, source, 1, out uint effect);
+            stage = "input-handoff";
+            // This helper did not receive the source UI's mouse-down message.
+            // Share its foreground input queue during OLE tracking so mouse-up
+            // and Escape reach this thread. Otherwise the first drag can hang
+            // and hold Windows' drag mutex, making later gestures fail E_FAIL.
+            uint thread = Native.GetCurrentThreadId();
+            uint foregroundThread = Native.GetWindowThreadProcessId(Native.GetForegroundWindow(), out _);
+            if (foregroundThread == 0) return 0;
+            bool attached = foregroundThread != 0 && foregroundThread != thread;
+            if (attached && !Native.AttachThreadInput(thread, foregroundThread, true))
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Cannot attach the drag input queue.");
+            int result;
+            stage = "drag-loop";
+            try { result = Native.DoDragDrop(data, source, 1, out uint effect); }
+            finally { if (attached) Native.AttachThreadInput(thread, foregroundThread, false); }
             Marshal.ThrowExceptionForHR(result);
             while (data.Active) { Application.DoEvents(); Thread.Sleep(10); }
             if (data.Failed) Console.Error.WriteLine($"Native file transfer failed (0x{data.FailureCode:X8}).");
             return data.Failed ? 1 : 0;
         }
-        catch (Exception error) { Console.Error.WriteLine($"Native file transfer failed (0x{error.HResult:X8})."); return 1; }
+        catch (Exception error) { Console.Error.WriteLine($"Native file transfer failed at {stage}: {error.GetType().Name} (0x{error.HResult:X8})."); return 1; }
         finally { if (initialized >= 0) Native.OleUninitialize(); }
     }
 }
