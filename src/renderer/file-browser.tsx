@@ -457,9 +457,6 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
         onChange={event => { setSearch(event.target.value); setSelected([]); anchor.current = undefined }} /></label>
       <label className="follow"><input type="checkbox" checked={following} onChange={event => setFollowing(event.target.checked)} />跟随终端目录</label>
     </div>
-    {(cut.length > 0) && <div className="file-selection-tools">
-      {cut.length > 0 && <span>已剪切 {cut.length} 项</span>}
-    </div>}
     <div className="file-split">
       <nav className="remote-tree" aria-label="远程目录树" ref={treeView}>{treeNode('/', '/', 0)}</nav>
       <div ref={fileView} className={dropTarget === current && current ? 'file-list drag-target' : 'file-list'}
