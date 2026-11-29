@@ -41,7 +41,8 @@ static NSMutableSet<EzShellPromiseDrag *> *liveDrags;
 
 @implementation EzShellPromiseDrag
 - (NSDragOperation)draggingSession:(NSDraggingSession *)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
-  return NSDragOperationCopy;
+  // A remote file promise is an export, not a local file to upload back.
+  return context == NSDraggingContextWithinApplication ? NSDragOperationNone : NSDragOperationCopy;
 }
 - (BOOL)ignoreModifierKeysForDraggingSession:(NSDraggingSession *)session { return YES; }
 - (void)report:(BOOL)cancelled {

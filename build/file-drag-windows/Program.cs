@@ -36,6 +36,10 @@ internal static class Native
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern uint RegisterClipboardFormat(string name);
     [DllImport("user32.dll")] internal static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
+    [StructLayout(LayoutKind.Sequential)] internal struct Point { internal int X, Y; }
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] internal static extern bool GetPhysicalCursorPos(out Point point);
+    [DllImport("user32.dll")] internal static extern IntPtr WindowFromPhysicalPoint(Point point);
+    [DllImport("user32.dll")] internal static extern IntPtr GetAncestor(IntPtr window, uint flags);
     [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
     [DllImport("kernel32.dll")] internal static extern uint GetCurrentThreadId();
     [DllImport("user32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
@@ -78,11 +82,27 @@ public interface IDataObjectAsyncCapability
 [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
 public sealed class DropSource : IDropSource
 {
+    private readonly IntPtr originWindow;
+    private bool leftOrigin;
     internal volatile bool Dropped;
+    internal DropSource(IntPtr originWindow = default) { this.originWindow = originWindow; }
     public int QueryContinueDrag(bool escape, uint keys)
     {
-        if (escape) return 0x40101; // DRAGDROP_S_CANCEL
-        if ((keys & 1) != 0) return 0;
+        if (escape || (Native.GetAsyncKeyState(27) & 0x8000) != 0) return 0x40101; // DRAGDROP_S_CANCEL
+        bool held = (Native.GetAsyncKeyState(1) & 0x8000) != 0;
+        if (originWindow != IntPtr.Zero)
+        {
+            if (!Native.GetPhysicalCursorPos(out var point)) return 0x40101;
+            bool inside = Native.GetAncestor(Native.WindowFromPhysicalPoint(point), 2) == originWindow;
+            if (!inside) leftOrigin = true;
+            // Returning a promised file to Chromium can materialize it as a
+            // local "download" and then upload it back. Cancel that gesture.
+            // Allow the initial border crossing before arming this check.
+            if (inside && (leftOrigin || !held)) return 0x40101;
+        }
+        // OLE's queued key state can reset during a cross-process handoff.
+        // Only a physical mouse release may authorize reading file contents.
+        if (held) return 0;
         Dropped = true;
         return 0x40100; // DRAGDROP_S_DROP
     }
@@ -296,7 +316,7 @@ internal static class Program
             }
             // If the user released during process startup, cancel without reading any bytes.
             if ((Native.GetAsyncKeyState(1) & 0x8000) == 0) return 0;
-            var source = new DropSource();
+            var source = new DropSource(Native.GetAncestor(Native.GetForegroundWindow(), 2));
             using var data = new RemoteFiles(files, source);
             stage = "input-handoff";
             // This helper did not receive the source UI's mouse-down message.
