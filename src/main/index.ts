@@ -19,7 +19,7 @@ import { traceRoute } from './diagnostics'
 import { lookupHostRegistration } from './host-registration'
 import { EditorWindows } from './editor-windows'
 import { resumeTermius, termiusResumeSchema } from './termius-api'
-import { appUpdateTarget, checkAppUpdate, readAppUpdateNotes, releasesPage } from './app-updates'
+import { appUpdateTarget, checkAppUpdate, createAppUpdateNotesReader, releasesPage } from './app-updates'
 import { prepareNativeFileDrag, startNativeFileDrag } from './native-file-drag'
 import { clearWindowsUpdate, downloadWindowsUpdate, launchWindowsUpdate } from './windows-updates'
 import { GitHubSync, githubAppSlug, githubClientId } from './github-sync'
@@ -262,6 +262,7 @@ async function start() {
   let pendingUpdate: ReturnType<typeof checkAppUpdate> | undefined
   let availableUpdate: Awaited<ReturnType<typeof checkAppUpdate>> = null
   let installingUpdate: Promise<void> | undefined
+  const readUpdateNotes = createAppUpdateNotesReader()
   const windowsUpdateProfile = updateTarget && process.platform === 'win32' ? app.getPath('userData') : undefined
   const clearUpdate = windowsUpdateProfile ? clearWindowsUpdate(windowsUpdateProfile) : Promise.resolve()
   handle('appUpdateVersion', empty, () => updateVersion)
@@ -272,10 +273,8 @@ async function start() {
       .finally(() => { pendingUpdate = undefined })
   })
   handle('appUpdateNotes', empty, () => availableUpdate
-    ? readAppUpdateNotes(availableUpdate.version, windowAbort.signal) : [])
-  handle('openAppUpdates', empty, () => {
-    if (updateTarget) return shell.openExternal(availableUpdate ? releasesPage + '/tag/v' + availableUpdate.version : releasesPage)
-  })
+    ? readUpdateNotes(availableUpdate.version, windowAbort.signal) : [])
+  handle('openAppUpdates', empty, () => shell.openExternal(availableUpdate ? releasesPage + '/tag/v' + availableUpdate.version : releasesPage))
   handle('installAppUpdate', empty, () => {
     if (!updateTarget || !availableUpdate) throw new Error('当前没有可安装的更新。')
     if (installingUpdate) return installingUpdate

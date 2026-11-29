@@ -5,6 +5,7 @@ import { TerminalPane, cleanError, type Tab, type TermControl } from './terminal
 import { importedColors, themes } from './themes'
 import { Inspector } from './inspector'
 import { DiagnosticView, HostMonitor, diagnosticTitles, type DiagnosticPane } from './host-monitor'
+import { UpdateNotes } from './update-notes'
 import { ResourcesDialog } from './resources'
 import { TermiusDialog, type TermiusTransfer } from './termius'
 import { GitHubSyncDialog, useGitHubSyncPreferences } from './github-sync'
@@ -68,7 +69,6 @@ export function App() {
   const recorded = useRef(new Set<string>())
   const [termius, setTermius] = useState<TermiusView>()
   const [updates, setUpdates] = useState<UpdateStatus>()
-  const [updateNotes, setUpdateNotes] = useState<string[]>([])
   const [updateProgress, setUpdateProgress] = useState<number>()
   const [installError, setInstallError] = useState('')
   const promptedUpdate = useRef<string | undefined>(undefined)
@@ -223,14 +223,6 @@ export function App() {
     promptedUpdate.current = availableVersion
     if (localStorage.getItem('skip-app-update') !== availableVersion) setDialog({ kind: 'updates' })
   }, [availableVersion, dialog, trustRequests.length])
-  const showingUpdates = dialog?.kind === 'updates'
-  useEffect(() => {
-    setUpdateNotes([])
-    if (!showingUpdates || !availableVersion) return
-    let current = true
-    void api().appUpdateNotes().then(notes => { if (current) setUpdateNotes(notes) }).catch(() => {})
-    return () => { current = false }
-  }, [showingUpdates, availableVersion])
   useEffect(() => {
     const open = pages.filter(isTerminal)
     const newlyConnected = open.filter(item => item.status === 'ready' && recentId(item) && !recorded.current.has(item.id))
@@ -770,19 +762,12 @@ export function App() {
         {(updates.checking || updates.error || !availableVersion) &&
           <p role="status">{updates.checking ? '正在检查更新…' : updates.error ?? '已是最新版本。'}</p>}
         {installError && <p role="alert" className="field-error">{installError}</p>}
-        {updateNotes.length > 0 && <div className="app-update-notes">
-          <strong>更新内容</strong>
-          <ul>{updateNotes.slice(0, 5).map((note, index) => <li key={index}>{note}</li>)}</ul>
-          {updateNotes.length > 5 && <details>
-            <summary>展开其余 {updateNotes.length - 5} 条</summary>
-            <ul>{updateNotes.slice(5).map((note, index) => <li key={index}>{note}</li>)}</ul>
-          </details>}
-        </div>}
+        {availableVersion && <UpdateNotes key={availableVersion} version={availableVersion} />}
         {availableVersion && <p className="muted">安装时会断开当前终端和文件传输，完成后自动重启 EzShell。</p>}
       </>}
       <div className="dialog-actions">
         {updateProgress === undefined && (availableVersion ? <>
-          <button className="muted-button" onClick={() => void api().openAppUpdates().catch(message)}>完整更新日志</button>
+          <button className="muted-button" onClick={() => void api().openAppUpdates().catch(error => setInstallError(cleanError(error)))}>完整更新日志</button>
           <button className="muted-button" onClick={() => {
             localStorage.setItem('skip-app-update', availableVersion)
             setDialog(dialog.fromSettings ? { kind: 'settings' } : undefined)
@@ -794,7 +779,7 @@ export function App() {
         </> : <>
           <button className="muted-button" disabled={updates.checking} onClick={() => void refreshAppUpdate(updates.version)}>重新检查</button>
           {(updates.available || updates.error) && <button className="muted-button"
-            onClick={() => void api().openAppUpdates().catch(message)}>打开 GitHub Releases</button>}
+            onClick={() => void api().openAppUpdates().catch(error => setInstallError(cleanError(error)))}>打开 GitHub Releases</button>}
         </>)}
       </div>
     </Modal>}
