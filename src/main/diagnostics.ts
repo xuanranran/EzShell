@@ -330,12 +330,22 @@ function routeTable(title: string, text: string, ipv6: boolean): DiagnosticSecti
 export async function diagnosticReport(client: Client, kind: Exclude<Diagnostic, 'trace'>, signal: AbortSignal, networkSampling?: NetworkSamplingState) {
   const queries = reports[kind]
   const result = sections(await readRemote(client, queries.map(([id, , command]) => `echo ---${id}---; ( ${command} ) 2>/dev/null`).join('; '), signal))
-  return queries.map(([id, title]) => {
+  return Promise.all(queries.map(async ([id, title]) => {
     const text = result.get(id) ?? ''
-    if (id === 'listen') return networkTable(text, networkSampling)
+    if (id === 'listen') {
+      const report = networkTable(text, networkSampling)
+      const locations = new Map<string, Promise<string | undefined>>()
+      await Promise.all((report.endpoints ?? []).flatMap(endpoint => endpoint.connections.map(async peer => {
+        let location = locations.get(peer.host)
+        if (!location) { location = lookupIpLocation(peer.host); locations.set(peer.host, location) }
+        peer.location = await location
+      })))
+      signal.throwIfAborted()
+      return report
+    }
     if (id === 'ipv4' || id === 'ipv6') return routeTable(title, text, id === 'ipv6')
     return { title, text: text || '远程主机未返回数据。' }
-  })
+  }))
 }
 
 export async function traceRoute(host: string, signal: AbortSignal): Promise<DiagnosticSection[]> {

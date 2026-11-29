@@ -324,7 +324,8 @@ export function DiagnosticView({ id, kind, address, viaRelay, disconnected, proc
       {filtered.length === 0 && <p className="monitor-note">没有匹配的进程。</p>}
     </div>}
     {tracing ? <RouteTraceResults key={address} host={address} report={report} /> : report?.map(section => section.kind === 'endpoints' ?
-      <NetworkTable key={section.title} section={section} onTrace={onTrace} onProblem={error => setError(cleanError(error))} /> :
+      <NetworkTable key={id + ':' + section.title} section={section} disconnected={disconnected} stale={!!error}
+        onTrace={onTrace} onProblem={error => setError(cleanError(error))} /> :
       <div className="diagnostic-section trace-grid" key={section.title}>
       {route && routeMode === 'routes' && <h3>{section.title}</h3>}
       {section.columns ? <ResizableTable columnKey={'routes:' + section.columns.join(',')} className="route-record-table" label={section.title} labels={section.columns} defaults={['21%', '19%', '12%', '10%', '10%']}>

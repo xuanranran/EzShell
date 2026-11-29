@@ -120,7 +120,10 @@ export type HostStats = { cpu?: number; uptime?: string; memory?: string; memory
   system: SystemProfile; cpuBreakdown?: number[]; ram?: MemoryUse; swapSpace?: MemoryUse }
 export const diagnosticSchema = z.enum(['system', 'network', 'routes', 'trace'])
 export type Diagnostic = z.infer<typeof diagnosticSchema>
-export type DiagnosticSection = { kind?: 'endpoints'; title: string; text?: string; columns?: string[]; rows?: string[][] }
+export type NetworkPeer = { key: string; host: string; port: string; localHost: string; localPort: string;
+  upload?: number; download?: number; location?: string }
+export type NetworkEndpoint = { key: string; pid: string; name: string; host?: string; port?: string; connections: NetworkPeer[] }
+export type DiagnosticSection = { kind?: 'endpoints'; title: string; text?: string; columns?: string[]; rows?: string[][]; endpoints?: NetworkEndpoint[] }
 export type HostRegistration = { address: string; fields: [string, string][]; notice?: string }
 export type AppUpdate = { version: string; installer: string }
 export type EditorDocument = Pick<FileEdit, 'path' | 'text'>

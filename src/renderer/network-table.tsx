@@ -1,6 +1,8 @@
 import { useState } from 'react'
-import type { DiagnosticSection } from '../shared/api'
+import { X } from 'lucide-react'
+import type { DiagnosticSection, NetworkEndpoint, NetworkPeer } from '../shared/api'
 import { ResizableTable } from './column-widths'
+import { DiagnosticDivider } from './diagnostic-divider'
 
 const compare = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare
 
@@ -13,13 +15,34 @@ function transferLabel(value: string) {
   return `${Number((bytes / 1024 ** index).toFixed(index ? 1 : 0))} ${units[index]}`
 }
 
-export function NetworkTable({ section, onTrace, onProblem }: {
-  section: DiagnosticSection; onTrace(host: string): void; onProblem(error: unknown): void
+const addressLabel = (host: string, port: string) => `${host.includes(':') ? '[' + host + ']' : host}:${port}`
+const endpointLabel = (endpoint: NetworkEndpoint) => endpoint.host && endpoint.port
+  ? addressLabel(endpoint.host, endpoint.port) : `${endpoint.pid} · ${endpoint.name}`
+
+export function NetworkTable({ section, disconnected, stale, onTrace, onProblem }: {
+  section: DiagnosticSection; disconnected?: boolean; stale?: boolean; onTrace(host: string): void; onProblem(error: unknown): void
 }) {
   const [sort, setSort] = useState({ column: 2, descending: false })
   const [selected, setSelected] = useState('')
+  const [tabs, setTabs] = useState<NetworkEndpoint[]>([])
+  const [active, setActive] = useState('')
+  const [height, setHeight] = useState(34)
   const columns = section.columns ?? []
-  const keyOf = (row: string[]) => JSON.stringify([row[0], row[2], row[3]])
+  const keyOf = (row: string[]) => JSON.stringify([row[0], row[2] === '—' ? null : row[2], row[3] === '—' ? null : row[3]])
+  const endpoints = new Map(section.endpoints?.map(endpoint => [endpoint.key, endpoint]))
+  const open = (row: string[]) => {
+    const key = keyOf(row)
+    const endpoint = endpoints.get(key) ?? { key, pid: row[0], name: row[1],
+      host: row[2] === '—' ? undefined : row[2], port: row[3] === '—' ? undefined : row[3], connections: [] }
+    setSelected(key); setActive(key)
+    setTabs(previous => previous.some(item => item.key === key) ? previous : [...previous, endpoint])
+  }
+  const close = (key: string) => {
+    const index = tabs.findIndex(tab => tab.key === key)
+    const next = tabs[index + 1] ?? tabs[index - 1]
+    setTabs(previous => previous.filter(tab => tab.key !== key))
+    if (active === key) { setActive(next?.key ?? ''); setSelected(next?.key ?? '') }
+  }
   const rows = [...section.rows ?? []].sort((a, b) => {
     const left = a[sort.column]
     const right = b[sort.column]
@@ -42,7 +65,7 @@ export function NetworkTable({ section, onTrace, onProblem }: {
     } catch (error) { onProblem(error) }
   }
 
-  return <div className="diagnostic-section endpoint-grid">
+  return <section className="network-panel" aria-label="网络连接监控"><div className="diagnostic-section endpoint-grid">
     {!!rows.length && section.text && <p className="diagnostic-message muted" role="status">{section.text}</p>}
     <ResizableTable columnKey="network" label={section.title} labels={columns}
       defaults={[15, 19, 16, 10, 9, 10, 10.5, 10.5].map(width => `${width}%`)}
@@ -53,8 +76,9 @@ export function NetworkTable({ section, onTrace, onProblem }: {
         </button>)}>
       <tbody>{rows.map(row => {
         const key = keyOf(row)
-        return <tr key={key} tabIndex={0} aria-selected={selected === key} onClick={() => setSelected(key)}
+        return <tr key={key} tabIndex={0} aria-selected={selected === key} onClick={() => open(row)} title="查看活动连接"
           onContextMenu={event => { event.preventDefault(); void options(row) }} onKeyDown={event => {
+            if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(row) }
             if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
               event.preventDefault()
               void options(row)
@@ -64,5 +88,65 @@ export function NetworkTable({ section, onTrace, onProblem }: {
           </td>)}</tr>
       })}{!rows.length && <tr><td colSpan={columns.length}>{section.text ?? '暂无监听端口或活动连接。'}</td></tr>}</tbody>
     </ResizableTable>
+  </div>
+    {tabs.length > 0 && <>
+      <DiagnosticDivider direction="horizontal" label="调整网络连接详情高度" value={height} onChange={setHeight} />
+      <div className="network-details" style={{ flexBasis: `${height}%` }}>
+        <div className="process-detail-tabs" role="tablist" aria-label="网络连接详情">
+          {tabs.map(tab => <div className="process-detail-tab" key={tab.key}>
+            <button type="button" role="tab" aria-selected={active === tab.key} aria-controls={'network-peer-' + encodeURIComponent(tab.key)}
+              title={endpointLabel(endpoints.get(tab.key) ?? tab)} onClick={() => { setActive(tab.key); setSelected(tab.key) }}>
+              {endpointLabel(endpoints.get(tab.key) ?? tab)}</button>
+            <button className="icon-button" type="button" title={`关闭 ${endpointLabel(tab)} 的连接详情`}
+              aria-label={`关闭 ${endpointLabel(tab)} 的连接详情`} onClick={() => close(tab.key)}><X size={13} /></button>
+          </div>)}
+        </div>
+        {tabs.map(tab => <NetworkConnections key={tab.key} endpoint={endpoints.get(tab.key)} label={endpointLabel(tab)} panelKey={tab.key}
+          active={active === tab.key} onTrace={onTrace} onProblem={onProblem}
+          unavailable={disconnected ? '此 SSH 会话已断开，连接详情已暂停。' : stale ? '本次读取失败，等待下次刷新。' :
+            !section.endpoints ? '暂时无法读取连接详情。' : !endpoints.has(tab.key) ? '此端口或进程已不在当前采样中，暂无活动连接。' : undefined} />)}
+      </div>
+    </>}
+  </section>
+}
+
+const peerColumns = ['位置', 'IP', '端口', '上传', '下载']
+function NetworkConnections({ endpoint, label, panelKey, active, unavailable, onTrace, onProblem }: {
+  endpoint?: NetworkEndpoint; label: string; panelKey: string; active: boolean; unavailable?: string;
+  onTrace(host: string): void; onProblem(error: unknown): void
+}) {
+  const [sort, setSort] = useState({ column: 3, descending: true })
+  const [selected, setSelected] = useState('')
+  const value = (peer: NetworkPeer, column: number) => [peer.location ?? '', peer.host, Number(peer.port), peer.upload, peer.download][column]
+  const rows = active && !unavailable ? [...endpoint?.connections ?? []].sort((a, b) => {
+    const left = value(a, sort.column), right = value(b, sort.column)
+    if (left === undefined || right === undefined) return left === right ? compare(a.key, b.key) : left === undefined ? 1 : -1
+    const order = typeof left === 'number' && typeof right === 'number' ? left - right : compare(String(left), String(right))
+    return (sort.descending ? -order : order) || compare(a.key, b.key)
+  }) : []
+  async function options(peer: NetworkPeer) {
+    setSelected(peer.key)
+    try {
+      const action = await window.workbench.networkMenu(true, Number(peer.port) > 0)
+      if (action === 'ip') await window.workbench.copyProcessText(peer.host)
+      if (action === 'port') await window.workbench.copyProcessText(peer.port)
+      if (action === 'trace') onTrace(peer.host.split('%')[0])
+    } catch (error) { onProblem(error) }
+  }
+  return <div className="diagnostic-section network-peer-list" role="tabpanel" aria-label={`${label}的活动连接`} hidden={!active}
+    id={'network-peer-' + encodeURIComponent(panelKey)}>
+    <ResizableTable columnKey="network-peers" label={`${label}的连接列表`} labels={peerColumns} defaults={['34%', '26%', '12%', '14%', '14%']}
+      sorts={peerColumns.map((_, column) => column === sort.column ? sort.descending ? 'descending' : 'ascending' : 'none')}
+      headers={peerColumns.map((label, column) => <button type="button" key={label} onClick={() => setSort({ column,
+        descending: sort.column === column ? !sort.descending : column >= 3 })}>
+        {label}{sort.column === column && <span aria-hidden="true">{sort.descending ? ' ↓' : ' ↑'}</span>}</button>)}>
+      <tbody>{rows.map(peer => <tr key={peer.key} tabIndex={0} aria-selected={selected === peer.key} onClick={() => setSelected(peer.key)}
+        title={`本地 ${addressLabel(peer.localHost, peer.localPort)}`} onContextMenu={event => { event.preventDefault(); void options(peer) }}
+        onKeyDown={event => { if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) { event.preventDefault(); void options(peer) } }}>
+        <td title={peer.location}>{peer.location || '—'}</td><td>{peer.host}</td><td>{peer.port}</td>
+        <td>{transferLabel(String(peer.upload ?? '—'))}</td><td>{transferLabel(String(peer.download ?? '—'))}</td>
+      </tr>)}</tbody>
+    </ResizableTable>
+    {!rows.length && <p className="diagnostic-message muted" role="status">{unavailable ?? '暂无活动连接。'}</p>}
   </div>
 }

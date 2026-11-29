@@ -1,5 +1,5 @@
 import { isIP } from 'node:net'
-import type { DiagnosticSection } from '../shared/api'
+import type { DiagnosticSection, NetworkPeer } from '../shared/api'
 
 type Endpoint = { host: string; port: string; family: number }
 type Owner = { pid: string; name: string }
@@ -8,7 +8,7 @@ type Socket = {
   owners: Owner[]; sent?: number; received?: number
 }
 type Activity = {
-  owner: Owner; local?: Endpoint; peers: Set<string>; count: number; sent?: number; received?: number
+  key: string; owner: Owner; local?: Endpoint; peers: Set<string>; count: number; sent?: number; received?: number; connections: NetworkPeer[]
 }
 
 export type NetworkSamplingState = { time?: number; sockets?: Map<string, { sent?: number; received?: number }> }
@@ -138,7 +138,7 @@ export function networkTable(text: string, sampling: NetworkSamplingState = {}, 
     const key = JSON.stringify([owner.pid, local?.host, local?.port])
     let row = activity.get(key)
     if (!row) {
-      row = { owner, local, peers: new Set(), count: 0, sent: 0, received: 0 }
+      row = { key, owner, local, peers: new Set(), count: 0, sent: 0, received: 0, connections: [] }
       activity.set(key, row)
     }
     return row
@@ -157,6 +157,9 @@ export function networkTable(text: string, sampling: NetworkSamplingState = {}, 
     const row = listener ? rowFor(listener.owners[0], listener.local) : rowFor(socket.owners[0])
     row.peers.add(socket.peer.host)
     row.count++
+    row.connections.push({ key: JSON.stringify([row.key, socket.local.host, socket.local.port, socket.peer.host, socket.peer.port, socket.inode ?? null]),
+      host: socket.peer.host, port: socket.peer.port, localHost: socket.local.host, localPort: socket.local.port,
+      upload: socket.sent, download: socket.received })
     row.sent = row.sent === undefined || socket.sent === undefined ? undefined : row.sent + socket.sent
     row.received = row.received === undefined || socket.received === undefined ? undefined : row.received + socket.received
   }
@@ -165,6 +168,8 @@ export function networkTable(text: string, sampling: NetworkSamplingState = {}, 
       rows.some(socket => !socket.listening && (socket.sent === undefined || socket.received === undefined))
         ? previous ? '部分连接缺少可比较的流量计数。OpenWrt 需提供 TCP 统计或已启用字节统计的 conntrack，新连接将在下一次采样后显示速度。'
           : '正在采样，下一次刷新显示传输速度。' : undefined,
+    endpoints: [...activity.values()].map(row => ({ key: row.key, pid: row.owner.pid, name: row.owner.name,
+      host: row.local?.host, port: row.local?.port, connections: row.connections })),
     rows: [...activity.values()].map(row => [row.owner.pid, row.owner.name, row.local?.host ?? '—', row.local?.port ?? '—',
       String(row.peers.size), String(row.count), String(row.sent ?? '—'), String(row.received ?? '—')]) }
 }

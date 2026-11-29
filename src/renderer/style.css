@@ -215,7 +215,15 @@ h1, h2, p { margin: 0 }
 .system-section td { overflow-wrap: anywhere; font-variant-numeric: tabular-nums }
 .diagnostic-search { display: flex; align-items: center; gap: 5px; width: min(200px, 36%); color: var(--muted) }
 .diagnostic-search input { padding: 4px 7px }
-.diagnostic-view .endpoint-grid { overflow: visible }
+.network-view, .network-panel { display: flex; flex-direction: column; min-height: 0; min-width: 0 }
+.network-panel { flex: 1; overflow: hidden }
+.diagnostic-view .network-panel > .endpoint-grid { flex: 1; min-height: 80px; overflow: auto }
+.network-details { display: flex; flex-direction: column; min-height: 100px; flex: 0 0 34%; overflow: hidden; background: var(--sidebar) }
+.network-peer-list { flex: 1; min-height: 0; overflow: auto }
+.network-peer-list[hidden] { display: none }
+.network-peer-list thead { position: sticky; top: 0; z-index: 1 }
+.network-peer-list td:nth-child(n+3) { text-align: right }
+.network-panel .endpoint-grid tbody tr { cursor: pointer }
 .endpoint-grid thead, .process-grid thead { position: sticky; top: 0; z-index: 1 }
 .diagnostic-section .diagnostic-table { table-layout: fixed }
 .diagnostic-table th { text-align: center; color: var(--text) }
@@ -240,6 +248,7 @@ h1, h2, p { margin: 0 }
 .trace-hop-table :is(th, td):first-child { padding-inline: 2px; text-align: center }
 .resizable-table th, .file-columns > [role=columnheader] { position: relative }
 .column-resizer { position: absolute; right: -3px; top: 0; bottom: 0; width: 7px; z-index: 2; cursor: col-resize; touch-action: none; }
+.resizable-table th:last-child .column-resizer, .file-columns > [role=columnheader]:last-child .column-resizer { right: 0 }
 .column-resizer::after { content: ''; position: absolute; top: 15%; bottom: 15%; left: 3px; width: 1px; background: var(--line) }
 .column-resizer:hover::after, .column-resizer:focus-visible::after { background: var(--accent) }
 .column-resizer:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px }
@@ -476,7 +485,7 @@ h1, h2, p { margin: 0 }
 .tree-label { display: flex; align-items: center; gap: 5px; flex: 1; text-align: left; font-size: 12px; padding: 4px 6px 4px 0 }
 .tree-label svg { color: var(--accent) }
 .file-list { overflow: auto; min-height: 0; min-width: 0 }
-.file-entry, .file-columns { display: grid; grid-template-columns: var(--file-columns, minmax(115px, 1.7fr) minmax(55px, .65fr) minmax(70px, .75fr) minmax(126px, 1.25fr) minmax(88px, .9fr) minmax(92px, 1fr)); align-items: center; width: max(100%, var(--file-width, 575px)); min-width: 575px; text-align: left; gap: 5px; padding: 4px 7px; min-height: 26px }
+.file-entry, .file-columns { display: grid; grid-template-columns: var(--file-columns, minmax(70px, 1.7fr) minmax(0, .65fr) minmax(0, .75fr) minmax(0, 1.25fr) minmax(0, .9fr) minmax(0, 1fr)); align-items: center; width: max(100%, var(--file-width, 0px)); min-width: 0; text-align: left; gap: 5px; padding: 4px 7px; min-height: 26px }
 .file-columns { position: sticky; top: 0; z-index: 1; background: var(--surface); color: var(--muted); }
 .file-columns button { width: 100%; text-align: center; padding: 2px 0; border-radius: 0; color: inherit }
 .file-columns button:hover { color: var(--accent) }

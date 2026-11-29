@@ -2,18 +2,12 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 
 const minimum = 40
 const boundedWidth = (width: number) => Math.min(4000, Math.max(minimum, width))
-const readWidths = (key: string, count: number): number[] | undefined => {
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem('column-widths:' + key) ?? 'null')
-    if (Array.isArray(saved) && saved.length === count && saved.every(value => typeof value === 'number' && Number.isFinite(value) && value > 0)) return saved.map(boundedWidth)
-  } catch { /* A missing or outdated preference uses the original layout. */ }
-}
 
 export function useColumnWidths(key: string, count: number) {
-  const [widths, setWidths] = useState<number[] | undefined>(() => readWidths(key, count))
+  const [widths, setWidths] = useState<number[]>()
   const finish = useRef<(() => void) | undefined>(undefined)
   useLayoutEffect(() => {
-    setWidths(readWidths(key, count))
+    setWidths(undefined)
     return () => finish.current?.()
   }, [key, count])
   useEffect(() => {
@@ -21,17 +15,10 @@ export function useColumnWidths(key: string, count: number) {
     window.addEventListener('pagehide', stop); window.addEventListener('blur', stop)
     return () => { window.removeEventListener('pagehide', stop); window.removeEventListener('blur', stop) }
   }, [])
-  const save = (next?: number[]) => {
-    setWidths(next)
-    try {
-      if (next) localStorage.setItem('column-widths:' + key, JSON.stringify(next))
-      else localStorage.removeItem('column-widths:' + key)
-    } catch { /* Resizing still works when preferences cannot be written. */ }
-  }
   const handle = (index: number, label: string) => <span className="column-resizer" role="separator" tabIndex={0}
     aria-label={`调整${label || '跳数'}列宽`} aria-orientation="vertical" aria-valuemin={minimum} aria-valuemax={4000} aria-valuenow={widths?.[index]}
     title="拖动调整列宽，双击恢复默认" onClick={event => event.stopPropagation()}
-    onDoubleClick={event => { event.stopPropagation(); save() }}
+    onDoubleClick={event => { event.stopPropagation(); setWidths(undefined) }}
     onPointerDown={event => {
       if (event.button !== 0) return
       event.preventDefault(); event.stopPropagation(); finish.current?.()
@@ -45,7 +32,7 @@ export function useColumnWidths(key: string, count: number) {
       document.body.style.cursor = 'col-resize'; document.body.style.userSelect = 'none'
       const move = (moveEvent: PointerEvent) => {
         next = original.map((width, column) => column === index ? Math.min(4000, Math.max(minimum, width + moveEvent.clientX - start)) : width)
-        save(next)
+        setWidths(next)
       }
       const stop = () => {
         if (finish.current !== stop) return
@@ -53,7 +40,7 @@ export function useColumnWidths(key: string, count: number) {
         grip.removeEventListener('pointerup', stop); grip.removeEventListener('pointercancel', stop)
         document.body.style.cursor = previousCursor; document.body.style.userSelect = previousSelection
         finish.current = undefined
-        save(next)
+        setWidths(next)
       }
       finish.current = stop
       grip.addEventListener('pointermove', move); grip.addEventListener('lostpointercapture', stop)
@@ -62,14 +49,14 @@ export function useColumnWidths(key: string, count: number) {
     }} onKeyDown={event => {
       if (!['ArrowLeft', 'ArrowRight', 'Home'].includes(event.key)) return
       event.preventDefault(); event.stopPropagation()
-      if (event.key === 'Home') { save(); return }
+      if (event.key === 'Home') { setWidths(undefined); return }
       const row = event.currentTarget.parentElement!.parentElement!
       const current = Array.from(row.children, cell => boundedWidth(cell.getBoundingClientRect().width))
       current[index] = Math.min(4000, Math.max(minimum, current[index] + (event.key === 'ArrowRight' ? 10 : -10)))
-      save(current)
+      setWidths(current)
     }} />
   const total = widths?.reduce((sum, width) => sum + width, 0)
-  return { widths, handle, tableStyle: total ? { width: total, minWidth: '100%' } : undefined,
+  return { widths, handle, tableStyle: total ? { width: total, minWidth: '100%' } : { width: '100%', minWidth: 0 },
     gridStyle: widths ? { '--file-columns': widths.map(width => `${width}px`).join(' '), '--file-width': `${total! + 39}px` } as CSSProperties : undefined }
 }
 
