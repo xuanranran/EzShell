@@ -1,0 +1,142 @@
+import { useEffect, useRef, useState } from 'react'
+import { ChevronRight, Github, LockKeyhole, RefreshCw } from 'lucide-react'
+import type { GitHubSyncView, SyncPreferences } from '../shared/github-sync'
+import { isSyncPreference } from '../shared/github-sync'
+import { Modal } from './app'
+import { cleanError } from './error-message'
+
+const api = () => window.workbench
+const preferences = () => Object.fromEntries(Object.keys(localStorage).filter(isSyncPreference).sort().map(key => [key, localStorage.getItem(key)!]))
+export function useGitHubSyncPreferences(apply: () => void) {
+  const latest = useRef(apply); latest.current = apply
+  useEffect(() => {
+    let previous = '', stopped = false, pending = false
+    const receive = (values: SyncPreferences) => {
+      for (const key of Object.keys(localStorage).filter(isSyncPreference)) if (!Object.hasOwn(values, key)) localStorage.removeItem(key)
+      for (const [key, value] of Object.entries(values)) if (isSyncPreference(key)) localStorage.setItem(key, value)
+      previous = JSON.stringify(preferences()); latest.current()
+    }
+    const unsubscribe = api().onGitHubSyncApplied(receive)
+    const publish = () => {
+      if (pending || stopped) return
+      const value = preferences(), serialized = JSON.stringify(value)
+      if (previous === serialized) return
+      pending = true
+      void api().githubSyncPreferences(value).then(() => { if (!stopped) previous = serialized }).catch(() => {})
+        .finally(() => { pending = false })
+    }
+    publish(); const timer = setInterval(publish, 500)
+    return () => { stopped = true; clearInterval(timer); unsubscribe() }
+  }, [])
+}
+export function GitHubSyncDialog({ onClose, embedded = false }: { onClose(): void; embedded?: boolean }) {
+  const [view, setView] = useState<GitHubSyncView>()
+  const [busy, setBusy] = useState(false), [error, setError] = useState('')
+  const [password, setPassword] = useState(''), [confirm, setConfirm] = useState(''), [remember, setRemember] = useState(true)
+  const [clientId, setClientId] = useState(''), [slug, setSlug] = useState('')
+  const [prepareRepository, setPrepareRepository] = useState(true)
+  const [confirmUpload, setConfirmUpload] = useState(false), [confirmDownload, setConfirmDownload] = useState(false)
+  useEffect(() => { setConfirmUpload(false); setConfirmDownload(false) }, [view?.login, view?.unlocked, view?.lastSync])
+  useEffect(() => {
+    let stopped = false
+    const receive = (next: GitHubSyncView) => { if (!stopped) setView(next) }
+    const unsubscribe = api().onGitHubSync(receive)
+    void api().githubSyncView().then(next => { receive(next); if (!stopped) { setClientId(next.clientId); setSlug(next.appSlug) } }).catch(error => setError(cleanError(error)))
+    return () => { stopped = true; unsubscribe() }
+  }, [])
+  async function run(action: () => Promise<GitHubSyncView | void>) {
+    if (busy) return
+    setBusy(true); setError('')
+    try { const next = await action(); if (next) setView(next) }
+    catch (error) { setError(cleanError(error)) }
+    finally { setBusy(false) }
+  }
+  const authorizing = view?.phase === 'authorizing'
+  const syncing = busy || view?.phase === 'syncing'
+  const content = <>
+    <p className="muted github-sync-intro">设备、凭据、账号登入与历史记录，在 Windows 和 Mac 之间同步。</p>
+    <div className="github-sync-status"><Github size={24} /><div><strong>{view?.login ? view.login : 'GitHub 账号'}</strong>
+      <p className="muted github-sync-account-meta"><span>{view?.login ? view.unlocked ? '保险库已解锁' : '保险库已锁定' : '数据加密后保存在你自己的私有仓库中。'}</span>
+        {view?.login && <span className="github-sync-last">上次成功同步：{view.lastSync
+          ? <time dateTime={new Date(view.lastSync).toISOString()}>{new Date(view.lastSync).toLocaleString()}</time> : '尚未同步'}</span>}</p></div>
+      {view?.login ? <button className="muted-button" disabled={syncing} onClick={() => void run(() => api().githubSyncDisconnect())}>退出同步</button>
+        : view && !authorizing && <button className="primary-button github-sign-in" disabled={busy || !view.configured}
+          onClick={() => void run(() => api().githubSyncLogin(prepareRepository))}>登入</button>}</div>
+    {!view && !error && <p role="status">正在读取同步状态…</p>}
+    {view && !view.configured && <p className="field-error">GitHub 一键登录尚未配置，请先由应用维护者完成专用应用注册。</p>}
+    {view && !view.login && !authorizing && <section className="github-sync-preparation">
+      <label className="checkbox-label"><input type="checkbox" checked={prepareRepository} disabled={busy}
+        onChange={event => setPrepareRepository(event.target.checked)} />登入后准备私有仓库</label>
+      <p className="muted">仅检查仓库与授权，不上传或下载配置。</p>
+    </section>}
+    {authorizing && view.device && <section className="github-device-code" aria-label="GitHub 设备授权">
+      <p>验证码已自动复制，请在 GitHub 页面粘贴并批准 EzShell：</p><strong className="mono">{view.device.code}</strong>
+      <div className="dialog-actions"><button className="muted-button" onClick={() => void run(() => api().githubSyncCancelLogin())}>取消登录</button>
+        <button className="primary-button" onClick={() => void run(async () => { await api().writeTerminalClipboard(view.device!.code); await api().githubSyncOpen('device') })}>复制验证码并打开 GitHub</button></div>
+      <p className="muted" role="status">正在等待 GitHub 授权，完成后会自动返回同步设置。</p>
+    </section>}
+    {view?.phase === 'setup' && <section className="github-sync-setup"><p>已尝试自动创建专用私有仓库。请将 EzShell 应用安装并授权到 ezshell-private-sync，然后重试同步；若仓库尚不存在，可先手动创建。</p>
+      <div className="dialog-actions"><button className="muted-button" onClick={() => void run(() => api().githubSyncOpen('create'))}>创建私有仓库</button>
+        <button className="muted-button" disabled={busy} onClick={() => void run(() => api().githubSyncPrepare())}>重新检查</button>
+        <button className="primary-button" onClick={() => void run(() => api().githubSyncOpen('install'))}>安装 GitHub 应用</button></div>
+      <p className="muted">完成 GitHub 安装确认后，返回 EzShell 会自动重新检查。</p></section>}
+    {view?.login && !view.unlocked && view.phase !== 'setup' && <form className="github-unlock" onSubmit={event => {
+      event.preventDefault()
+      if (!view.lastSync && password !== confirm) { setError('两次输入的同步密码不一致。'); return }
+      const value = password; setPassword(''); setConfirm('')
+      void run(() => api().githubSyncUnlock(value, remember))
+    }}>
+      <div className={'github-password-fields' + (view.lastSync ? ' single' : '')}>
+        <label>同步密码<input aria-label="同步密码" aria-describedby="github-password-help" type="password" minLength={12} maxLength={1024} autoComplete="off" required value={password} onChange={event => setPassword(event.target.value)} /></label>
+        {!view.lastSync && <label>确认密码<input aria-label="确认同步密码" aria-describedby="github-password-help" type="password" minLength={12} maxLength={1024} autoComplete="off" required value={confirm} onChange={event => setConfirm(event.target.value)} /></label>}
+      </div>
+      <p className="muted" id="github-password-help">{view.lastSync ? '输入同步密码解锁。' : '设置至少 12 个字符的密码，其他设备使用同一密码。'}GitHub 登入无法找回此密码。</p>
+      <div className="github-unlock-actions"><label className="checkbox-label"><input type="checkbox" checked={remember} onChange={event => setRemember(event.target.checked)} />在此设备记住解锁状态</label>
+        <button className="primary-button" disabled={busy}><LockKeyhole size={16} /> 解锁</button></div>
+      <p className="muted github-unlock-note">解锁只验证密码，不上传或下载配置。</p>
+    </form>}
+    {view?.login && <>
+      <section className="github-sync-options" aria-label="同步设置">
+        <div><label className="checkbox-label"><input type="checkbox" checked={view.automatic} disabled={busy || (!view.automatic && (!view.unlocked || !view.lastSync || view.phase !== 'ready'))}
+          onChange={event => void run(() => api().githubSyncAutomatic(event.target.checked))} />自动同步</label>
+          <p className="muted">{view.automaticPaused ? '已暂停，请检查后手动同步' : !view.lastSync ? '默认关闭，首次请先手动同步' : view.automatic ? '合并本机与其他设备的更改' : '当前为手动同步，可按需开启'}</p></div>
+        {view.unlocked && <button className="primary-button" disabled={syncing} onClick={() => void run(() => api().githubSyncNow())}><RefreshCw size={16} />{syncing ? '正在同步…' : '立即同步'}</button>}
+      </section>
+      {view.unlocked && <details className="github-overwrite-controls"><summary><ChevronRight size={14} /><span>手动覆盖</span><small className="muted">上传或下载完整配置</small></summary>
+      <div className="github-overwrite-grid" aria-label="手动覆盖同步">
+        <section><div><strong>上传到 GitHub</strong><p className="muted">以本机配置覆盖云端</p></div>
+          <label className="checkbox-label"><input type="checkbox" checked={confirmUpload} disabled={syncing || !view.unlocked}
+            onChange={event => setConfirmUpload(event.target.checked)} />确认覆盖云端</label>
+          <button className="muted-button" disabled={syncing || !view.unlocked || !confirmUpload} onClick={() => {
+            setConfirmUpload(false); void run(() => api().githubSyncOverwrite('upload', confirmUpload))
+          }}>上传覆盖</button></section>
+        <section><div><strong>下载到本机</strong><p className="muted">以云端配置覆盖本机，保留恢复副本</p></div>
+          <label className="checkbox-label"><input type="checkbox" checked={confirmDownload} disabled={syncing || !view.unlocked}
+            onChange={event => setConfirmDownload(event.target.checked)} />确认覆盖本机</label>
+          <button className="muted-button" disabled={syncing || !view.unlocked || !confirmDownload} onClick={() => {
+            setConfirmDownload(false); void run(() => api().githubSyncOverwrite('download', confirmDownload))
+          }}>下载覆盖</button></section>
+      </div></details>}
+      {view.phase === 'conflict' && <section className="github-conflicts" aria-label="同步冲突"><p>这些记录在多台设备上分别修改过，请选择冲突记录使用哪个版本。其他更改会正常合并。</p>
+        <ul>{view.conflicts?.map(item => <li key={item.key}>{item.label}</li>)}</ul>
+        <div className="dialog-actions"><button className="muted-button" disabled={syncing} onClick={() => void run(() => api().githubSyncNow('remote'))}>冲突使用云端版本</button>
+          <button className="primary-button" disabled={syncing} onClick={() => void run(() => api().githubSyncNow('local'))}>冲突保留本机版本</button></div></section>}
+    </>}
+    {view && <div className="github-sync-footer">
+      {view.login && <button className="text-button" onClick={() => void run(() => api().githubSyncOpen('repository'))}>查看私有仓库</button>}
+      <button className="text-button" onClick={() => void run(() => api().githubSyncOpen('backups'))}>查看本机备份</button>
+      {view.unlocked && <button className="text-button" disabled={syncing} onClick={() => void run(() => api().githubSyncLock())}><LockKeyhole size={14} />锁定保险库</button>}
+    </div>}
+    {(error || view?.error) && <p className="field-error" role="alert">{error || view?.error}</p>}
+    {view && !view.login && !authorizing && <details className="github-application-settings"><summary>专用 GitHub 应用配置</summary>
+      <p className="muted">仅填写应用的公开 Client ID 和应用标识，不填写 Client Secret、应用私钥或个人 Token。</p>
+      <form onSubmit={event => { event.preventDefault(); void run(() => api().githubSyncConfigure(clientId.trim(), slug.trim())) }}>
+        <label>Client ID<input aria-label="GitHub App Client ID" value={clientId} onChange={event => setClientId(event.target.value)} required /></label>
+        <label>应用标识<input aria-label="GitHub App 标识" value={slug} onChange={event => setSlug(event.target.value)} required /></label>
+        <div className="dialog-actions"><button className="muted-button" type="button" onClick={() => void run(() => api().githubSyncOpen('register'))}>打开 GitHub 应用设置</button>
+          <button className="primary-button" disabled={busy}>保存应用配置</button></div></form>
+    </details>}
+  </>
+  return embedded ? <section className="github-sync-dialog github-sync-panel" aria-label="GitHub 总同步"><h3>GitHub 总同步</h3>{content}</section>
+    : <Modal title="GitHub 私密同步" className="github-sync-dialog" onClose={onClose}>{content}</Modal>
+}

@@ -74,8 +74,9 @@ export function ConnectionManager({ hosts, termius, sources, clip, pasting, onCl
   const fail = (error: unknown) => setError(cleanError(error))
   useEffect(() => {
     let active = true
-    void api().library().then(next => { if (active) setLibrary(next) }, error => { if (active) fail(error) })
-    return () => { active = false }
+    const refresh = () => { void api().library().then(next => { if (active) setLibrary(next) }, error => { if (active) fail(error) }) }
+    refresh(); window.addEventListener('ezshell-library-changed', refresh)
+    return () => { active = false; window.removeEventListener('ezshell-library-changed', refresh) }
   }, [hosts])
   useEffect(() => {
     if (!context) return
@@ -120,6 +121,8 @@ export function ConnectionManager({ hosts, termius, sources, clip, pasting, onCl
   const matches = (host: Connection) => [host.name, host.host, host.username, host.group, host.port]
     .some(value => String(value).toLocaleLowerCase().includes(term))
   const root = localFolders(hosts.filter(matches).sort(sort), library.groups.filter(group => !term || group.toLowerCase().includes(term)))
+  const finalShellRoot = root.folders.get('FinalShell')
+  root.folders.delete('FinalShell')
   const termiusAccount = termius?.email?.toLowerCase()
   const visibleScope = !termiusAccount && scope === 'termius' ? 'all' : scope
   const cloud = termiusAccount && visibleScope !== 'local'
@@ -334,7 +337,7 @@ export function ConnectionManager({ hosts, termius, sources, clip, pasting, onCl
       <button className="muted-button" onClick={() => onNew(activeGroup)}><Plus size={15} /> 新建连接</button>
       <button className="icon-button" title="新建文件夹" onClick={() => editItem({ kind: 'new', parent: activeGroup })}><FolderPlus size={16} /></button>
       <button className="muted-button" title="导入连接" onClick={() => onImport(activeGroup)}><FolderInput size={15} /> 导入</button>
-      <button className="icon-button" title="折叠全部文件夹" onClick={() => setCollapsed(new Set([...keys(root), 'termius']))}><SquareMinus size={16} /></button>
+      <button className="icon-button" title="折叠全部文件夹" onClick={() => setCollapsed(new Set([...keys(root), ...(finalShellRoot ? keys(finalShellRoot) : []), 'termius']))}><SquareMinus size={16} /></button>
       <button className="icon-button" title="展开全部文件夹" onClick={() => setCollapsed(new Set())}><SquarePlus size={16} /></button>
       <div className="manager-search"><Search size={15} /><input data-initial-focus aria-label="搜索连接" placeholder="名称、地址或用户名"
         value={query} onChange={event => setQuery(event.target.value)} /></div>
@@ -352,6 +355,7 @@ export function ConnectionManager({ hosts, termius, sources, clip, pasting, onCl
     }}>
       <div className="manager-columns manager-header"><span>名称</span><span>主机</span><span>端口</span><span>用户</span><span /></div>
       {local && tree(root, 0)}
+      {local && finalShellRoot && tree(finalShellRoot, 0)}
       {cloud && <section>
         {folderHeader('termius', 'Termius', 0, { kind: 'vault' }, onVault)}
         {expanded('termius') && (cloudHosts.length ? cloudHosts

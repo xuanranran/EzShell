@@ -7,6 +7,8 @@ import { Inspector } from './inspector'
 import { DiagnosticView, HostMonitor, diagnosticTitles, type DiagnosticPane } from './host-monitor'
 import { ResourcesDialog } from './resources'
 import { TermiusDialog, type TermiusTransfer } from './termius'
+import { GitHubSyncDialog, useGitHubSyncPreferences } from './github-sync'
+import { CloudSyncDialog, FinalShellDialog } from './cloud-sync'
 import { ConnectionManager, QuickConnect, type ConnectionClipboard, type QuickConnection } from './connections'
 import { CommandBar, workbenchFocused, type CommandBarControl } from './command-bar'
 import { LocalFiles, SpeedTestDialog, TraceDialog, TransferTools, type ToolboxTarget } from './desktop-files'
@@ -20,6 +22,8 @@ type DialogState = (
   | { kind: 'auth'; host: Host; replace?: ConnectionSlot; keepOpen?: boolean }
   | { kind: 'command'; command?: QuickCommand }
   | { kind: 'cloud' }
+  | { kind: 'githubSync' }
+  | { kind: 'sync' }
   | { kind: 'termius'; transfer?: TermiusTransfer; clipboard?: ConnectionClipboard }
   | { kind: 'import' | 'importText'; group?: string }
   | { kind: 'connections' }
@@ -32,7 +36,7 @@ type DialogState = (
   | { kind: 'speedTest'; sessionId: string; address: string }
   | { kind: 'resources'; mode: 'keys' | 'proxies' }
   | { kind: 'delete'; host: Host }
-) & { fromManager?: boolean }
+) & { fromManager?: boolean; fromSync?: boolean }
 
 const blankWorkspace: Workspace = { hosts: [], commands: [], history: [] }
 const blankResources: Resources = { keys: [], proxies: [] }
@@ -111,8 +115,15 @@ export function App() {
   const control = (id: string) => terms.current.get(id)
   const message = (error: unknown) => setNotice({ type: 'error', text: cleanError(error) })
   const refresh = () => api().workspace().then(setWorkspace)
+  useGitHubSyncPreferences(() => {
+    void Promise.all([refresh(), api().resources().then(setResources)]).catch(message)
+    window.dispatchEvent(new Event('ezshell-library-changed'))
+    setRecent(readRecent()); setTheme(localStorage.getItem('terminal-theme') ?? 'graphite')
+    setSize(Math.max(10, Math.min(25, Number(localStorage.getItem('font-size')) || 14)))
+    setMiddle(readMouseAction('terminal-middle', 'paste')); setRight(readMouseAction('terminal-right', 'menu'))
+  })
   const detect = () => api().findFinalShell().then(setSources).catch(error => { setSources([]); message(error) })
-  const returnToManager = () => setDialog(dialog?.fromManager ? { kind: 'connections' } : undefined)
+  const returnToManager = () => setDialog(dialog?.fromManager ? { kind: 'connections' } : dialog?.fromSync ? { kind: 'sync' } : undefined)
 
   async function refreshAppUpdate(version: string) {
     setInstallError('')
@@ -527,9 +538,7 @@ export function App() {
       <div className="title-actions">
         {updates?.available && <button className="text-button" title={`EzShell v${updates.available.version} 可用`}
           onClick={() => setDialog({ kind: 'updates' })}><ArrowUpCircle size={16} /> 有新版本</button>}
-        <button className="text-button" onClick={() => setDialog({ kind: 'cloud' })}><Cloud size={16} /> FinalShell 云同步</button>
-        <button className="text-button" title={termius?.email ? '打开 Termius 个人 Vault' : '登录 Termius'}
-          onClick={() => setDialog({ kind: 'termius' })}><Cloud size={16} /> Termius</button>
+        <button className="text-button" onClick={() => setDialog({ kind: 'sync' })}><Cloud size={16} /> 云同步</button>
         <button className="icon-button" title="工作台设置" onClick={() => setDialog({ kind: 'settings' })}><Settings2 size={17} /></button>
       </div>
     </header>
@@ -684,6 +693,9 @@ export function App() {
       {fileSession ? <Files key={fileSession.id} id={fileSession.id} cwd={cwd[fileSession.id]} onProblem={message} /> :
         <p>该 SSH 会话已断开。</p>}
     </Modal>}
+    {dialog?.kind === 'githubSync' && <GitHubSyncDialog onClose={() => setDialog(undefined)} />}
+    {dialog?.kind === 'sync' && <CloudSyncDialog onClose={() => setDialog(undefined)}
+      onTermius={() => setDialog({ kind: 'termius', fromSync: true })} onFinalShell={() => setDialog({ kind: 'cloud', fromSync: true })} />}
     {dialog?.kind === 'termius' && <TermiusDialog hosts={workspace.hosts} resources={resources} transfer={dialog.transfer}
       onClose={returnToManager}
       onConnect={connectTermius} onCopied={() => Promise.all([refresh(), api().resources().then(setResources)])}
@@ -697,9 +709,8 @@ export function App() {
       <div className="dialog-actions"><button className="muted-button" onClick={returnToManager}>取消</button>
         <button className="danger-button" onClick={() => api().removeHost(dialog.host.id).then(refresh).then(returnToManager).catch(message)}>删除</button></div>
     </Modal>}
-    {dialog?.kind === 'cloud' && <CloudDialog onClose={() => setDialog(undefined)} onSuccess={async result => {
+    {dialog?.kind === 'cloud' && <FinalShellDialog onClose={returnToManager} onSuccess={async result => {
       await refresh()
-      setDialog(undefined)
       setNotice({ type: 'success', text: result.snapshots
         ? `已读取 ${result.snapshots} 份云备份。新增 ${result.added} 个连接和 ${result.commandsAdded} 条快捷命令，跳过 ${result.skipped} 个连接。`
         : '此账号没有云备份。' })
@@ -796,38 +807,6 @@ export function App() {
   </div>
 }
 
-function CloudDialog({ onClose, onSuccess }: { onClose(): void; onSuccess(result: Awaited<ReturnType<DesktopApi['finalShellPull']>>): Promise<void> }) {
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (busy) return
-    const form = event.currentTarget
-    const data = new FormData(form)
-    setBusy(true)
-    setError('')
-    try {
-      const result = await api().finalShellPull({ username: String(data.get('username')), password: String(data.get('password')),
-        syncPassword: String(data.get('syncPassword')) })
-      form.reset()
-      await onSuccess(result)
-    } catch (error) { setError(cleanError(error)) }
-    finally { setBusy(false) }
-  }
-  return <Modal title="FinalShell 云同步" onClose={() => { if (!busy) onClose() }}>
-    <p>读取云端的 SSH 连接、分组、快捷命令和命令历史，并合并到本机。</p>
-    <form onSubmit={submit}>
-      <label>用户名<input name="username" type="text" autoComplete="username" maxLength={254} required disabled={busy} /></label>
-      <label>账号密码<input name="password" type="password" autoComplete="off" required disabled={busy} /></label>
-      <label>同步密码<input name="syncPassword" type="password" autoComplete="off" required disabled={busy} /></label>
-      {error && <p role="alert" className="field-error">{error}</p>}
-      <div className="dialog-actions">
-        <button type="button" className="muted-button" disabled={busy} onClick={() => void api().openVendor().catch(error => setError(cleanError(error)))}>官方说明</button>
-        <button type="submit" className="accent-button" disabled={busy}><Cloud size={16} />{busy ? '正在登录并同步…' : '登录并同步'}</button>
-      </div>
-    </form>
-  </Modal>
-}
 function ImportDialog({ onClose, onImport, onTermius, sources, onDetect }: {
   sources?: ImportSource[]; onDetect(): Promise<void>
   onClose(): void; onImport(kind: 'folder' | 'backup', path?: string): Promise<void>; onTermius?(): void

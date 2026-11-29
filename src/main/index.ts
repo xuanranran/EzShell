@@ -6,7 +6,7 @@ import path from 'node:path'
 import { z } from 'zod'
 import { connectionIdentity, diagnosticSchema, fileKindSchema, fileOpenPreferencesSchema, permissionScopeSchema, finalShellCredentials, hostSchema, localShellSchema, proxySchema, quickSchema, secretSchema, termiusCredentials, termiusHostInput, type Secret, type Transfer } from '../shared/api'
 import { fileMenu, networkMenu, processMenu, RemoteFileTools, tabMenu, terminalMenu, transferMenu } from './remote-file-tools'
-import { pullFinalShell } from './finalshell-cloud'
+import { FinalShellAccount } from './finalshell-account'
 import { findFinalShellThemes } from './finalshell-themes'
 import { generatePrivateKey, publicIdentity, readPrivateKey } from './keys'
 import { availableShells } from './local-shells'
@@ -22,6 +22,9 @@ import { resumeTermius, termiusResumeSchema } from './termius-api'
 import { appUpdateTarget, checkAppUpdate, readAppUpdateNotes, releasesPage } from './app-updates'
 import { prepareNativeFileDrag, startNativeFileDrag } from './native-file-drag'
 import { clearWindowsUpdate, downloadWindowsUpdate, launchWindowsUpdate } from './windows-updates'
+import { GitHubSync, githubAppSlug, githubClientId } from './github-sync'
+import { syncPreferencesSchema } from './sync-snapshot'
+import { canonical } from './sync-vault'
 
 const rendererPath = path.join(__dirname, '../renderer/index.html')
 const isRendererUrl = rendererSource(rendererPath)
@@ -91,7 +94,6 @@ async function start() {
     'C:\\App', 'D:\\App']
     .flatMap(root => root ? [path.join(root, 'FinalShell'), path.join(root, '.finalshell')] : [])
   let detectedPaths = new Set<string>()
-  let syncing = false
   const store = new Store(path.join(app.getPath('userData'), 'workspace.json'))
   await store.load()
   mainWindow = new BrowserWindow({
@@ -123,6 +125,7 @@ async function start() {
   const send = (name: string, payload: unknown) => {
     if (!window.isDestroyed()) window.webContents.send('workbench:' + name, payload)
   }
+  let githubSync: GitHubSync | undefined
   const deviceFile = path.join(app.getPath('userData'), 'termius-device.json')
   const termius = new TermiusVault(async () => {
     try { return uuid.parse(JSON.parse(await readFile(deviceFile, 'utf8')).id) }
@@ -143,8 +146,11 @@ async function start() {
     const ciphertext = z.string().max(65536).parse(JSON.parse(file))
     const decrypted = await safeStorage.decryptStringAsync(Buffer.from(ciphertext, 'base64'))
     return resumeTermius(termiusResumeSchema.parse(JSON.parse(decrypted.result)))
-  }, () => rm(termiusSessionFile, { force: true })).catch(() => {})
+  }, async () => { await store.accountUpdate(() => rm(termiusSessionFile, { force: true })); githubSync?.changed() }).catch(() => {})
   window.once('closed', () => termius.dispose())
+  const finalShell = new FinalShellAccount(app.getPath('userData'), store, protect,
+    async value => (await safeStorage.decryptStringAsync(Buffer.from(value, 'base64'))).result,
+    view => send('finalShell', view), () => githubSync?.changed())
   const localSecret = async (id: string) => {
     const encoded = store.secret(id)
     if (!encoded) return {}
@@ -213,6 +219,42 @@ async function start() {
     })
   }
   const empty = z.tuple([])
+  const github = githubSync = new GitHubSync({ directory: app.getPath('userData'), store, protect,
+    unprotect: async value => (await safeStorage.decryptStringAsync(Buffer.from(value, 'base64'))).result,
+    open: url => shell.openExternal(url), copyDeviceCode: code => clipboard.writeText(code), signal: windowAbort.signal,
+    changed: view => send('githubSync', view),
+    applied: (preferences, resume, changed, finalShellSession, finalShellChanged) => {
+      send('githubSyncApplied', preferences)
+      if (changed) void termius.adoptSession(resume, async () => {
+        const current = await readFile(termiusSessionFile, 'utf8').catch(error => {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+          throw error
+        })
+        if (!current || !resume) return !current && !resume
+        const stored = (await safeStorage.decryptStringAsync(Buffer.from(z.string().parse(JSON.parse(current)), 'base64'))).result
+        return canonical(termiusResumeSchema.parse(JSON.parse(stored))) === canonical(resume)
+      }).catch(() => {})
+      if (finalShellChanged) finalShell.adoptSession(finalShellSession)
+    },
+  })
+  handle('githubSyncView', empty, () => github.view())
+  handle('githubSyncConfigure', z.tuple([githubClientId, githubAppSlug]), (...args) => github.configure(...args))
+  mainWindow.on('focus', () => github.resumeSetup())
+  handle('githubSyncLogin', z.tuple([z.boolean().optional()]), prepare => github.login(prepare))
+  handle('githubSyncPrepare', empty, () => github.prepare())
+  handle('githubSyncCancelLogin', empty, () => github.cancelLogin())
+  handle('githubSyncUnlock', z.tuple([z.string().min(12).max(1024), z.boolean()]), (...args) => github.unlock(...args))
+  handle('githubSyncNow', z.tuple([z.enum(['local', 'remote']).optional()]), resolution => github.sync(resolution))
+  handle('githubSyncOverwrite', z.tuple([z.enum(['upload', 'download']), z.boolean()]), (direction, confirmed) => github.overwrite(direction, confirmed))
+  handle('githubSyncAutomatic', z.tuple([z.boolean()]), enabled => github.automatic(enabled))
+  handle('githubSyncLock', empty, () => github.lock())
+  handle('githubSyncDisconnect', empty, () => github.disconnect())
+  handle('githubSyncOpen', z.tuple([z.enum(['repository', 'install', 'create', 'device', 'register', 'backups'])]), async target => {
+    if (target !== 'backups') return github.open(target)
+    await mkdir(store.syncBackupDirectory, { recursive: true, mode: 0o700 })
+    if (await shell.openPath(store.syncBackupDirectory)) throw new Error('无法打开本机备份目录。')
+  })
+  handle('githubSyncPreferences', z.tuple([syncPreferencesSchema]), value => github.preferences(value))
   const id = z.tuple([uuid])
   const at = z.tuple([uuid, remotePath])
   const updateTarget = appUpdateTarget(app.isPackaged, process.platform, process.arch, !!portableDirectory)
@@ -301,7 +343,10 @@ async function start() {
   }
   handle('termiusView', empty, () => termius.view())
   handle('termiusLogin', z.tuple([termiusCredentials]), async credentials => {
-    try { return await termius.login(credentials, async resume => writeAtomic(termiusSessionFile, await protect(JSON.stringify(resume)))) }
+    try { return await termius.login(credentials, async resume => {
+      const protectedSession = await protect(JSON.stringify(resume))
+      await store.accountUpdate(() => writeAtomic(termiusSessionFile, protectedSession)); github.changed()
+    }) }
     catch (error) {
       if (error instanceof z.ZodError) {
         throw new Error('Termius 返回了当前版本无法识别的字段（' + error.issues.map(issue => issue.path.join('.')).slice(0, 4).join('、') + '）。')
@@ -447,21 +492,10 @@ async function start() {
     return true
   })
   handle('openVendor', empty, () => shell.openExternal('https://www.hostbuf.com/t/1081.html'))
-  handle('finalShellPull', z.tuple([finalShellCredentials]), async credentials => {
-    if (syncing) throw new Error('已有云同步正在进行。')
-    syncing = true
-    try {
-      const identity = path.join(app.getPath('userData'), 'finalshell-device.json')
-      let device = uuid.safeParse(await readFile(identity, 'utf8').then(text => JSON.parse(text), () => undefined)).data
-      if (!device) {
-        device = randomUUID()
-        await writeAtomic(identity, device)
-      }
-      const { backup, skipped, snapshots } = await pullFinalShell(credentials, device.replaceAll('-', ''))
-      const result = snapshots ? await store.merge(backup) : { added: 0, skipped: 0, commandsAdded: 0 }
-      return { ...result, skipped: result.skipped + skipped, snapshots }
-    } finally { syncing = false }
-  })
+  handle('finalShellPull', z.tuple([finalShellCredentials]), credentials => finalShell.login(credentials))
+  handle('finalShellView', empty, () => finalShell.view())
+  handle('finalShellRefresh', empty, () => finalShell.refresh())
+  handle('finalShellLogout', empty, () => finalShell.logout())
 
   handle('createSession', z.tuple([request]), async params => {
     if (!params.termiusHostId) {
@@ -678,5 +712,7 @@ async function start() {
   handle('addForward', z.tuple([uuid, localPort, sshHost, remotePort]), (...args) => connections.addForward(...args))
   handle('removeForward', z.tuple([uuid, uuid]), (...args) => connections.removeForward(...args))
 
+  await finalShell.initialize()
+  await github.initialize()
   await window.loadFile(rendererPath)
 }

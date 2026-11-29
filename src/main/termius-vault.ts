@@ -1,7 +1,7 @@
 import { createHash, randomInt } from 'node:crypto'
 import { utils } from 'ssh2'
 import { connectionIdentity, type TermiusHostInput, type TermiusItemKind, type TermiusView } from '../shared/api'
-import { openTermius, termiusSessionRejected, type TermiusConnection, type TermiusLogin, type TermiusResume, type WireObject } from './termius-api'
+import { openTermius, resumeTermius, termiusSessionRejected, type TermiusConnection, type TermiusLogin, type TermiusResume, type WireObject } from './termius-api'
 
 const encryptedFields = {
   host_set: ['address', 'label', 'cloud_instance_id', 'cloud_instance_type'],
@@ -161,6 +161,22 @@ export class TermiusVault {
   }
 
   logout() { return this.run(async () => { await this.forget?.(); this.disconnect() }) }
+
+  adoptSession(resume?: TermiusResume, stillCurrent?: () => Promise<boolean>) {
+    return this.run(async () => {
+      if (stillCurrent && !await stillCurrent()) return
+      this.disconnect()
+      if (!resume || this.stopped) return
+      this.connection = resumeTermius(resume)
+      this.notify(this.view())
+      try { await this.sync(true) }
+      catch (error) {
+        if (await this.expire(error)) return
+        this.error = 'Termius 登录已恢复，暂未连上服务，将自动重试。'; this.notify(this.view())
+      }
+      this.schedule()
+    })
+  }
 
   dispose() {
     this.stopped = true

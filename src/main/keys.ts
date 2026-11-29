@@ -17,9 +17,15 @@ export function publicIdentity(privateKey: Buffer | string, passphrase: string) 
   return { publicKey, fingerprint }
 }
 
-export function generatePrivateKey(passphrase: string) {
+export async function generatePrivateKey(passphrase: string) {
   const options: utils.KeyPairOptions = passphrase ? { passphrase, cipher: 'aes256-ctr', rounds: 24 } : {}
-  return new Promise<utils.KeyPairReturn>((resolve, reject) => {
-    utils.generateKeyPair('ed25519', options, (error, key) => error ? reject(error) : resolve(key))
-  })
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const key = await new Promise<utils.KeyPairReturn>((resolve, reject) => {
+      utils.generateKeyPair('ed25519', options, (error, key) => error ? reject(error) : resolve(key))
+    })
+    const privateKey = utils.parseKey(key.private, passphrase || undefined), publicKey = utils.parseKey(key.public)
+    if (!(privateKey instanceof Error) && !Array.isArray(privateKey) && privateKey.isPrivateKey() &&
+      !(publicKey instanceof Error) && !Array.isArray(publicKey) && privateKey.getPublicSSH().equals(publicKey.getPublicSSH())) return key
+  }
+  throw new Error('无法生成可验证的 SSH 密钥，请重试。')
 }

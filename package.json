@@ -1,13 +1,14 @@
 {
   "name": "ezshell",
   "productName": "EzShell",
-  "version": "0.5.10",
+  "version": "0.5.11",
   "description": "Local-first desktop workbench for SSH, terminal sessions and SFTP.",
   "author": "EzShell contributors",
   "repository": "github:xuanranran/EzShell",
   "private": true,
   "main": "dist/main/index.js",
   "scripts": {
+    "github:register": "node build/register-github-app.cjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "tsc -p tsconfig.main.json && vite build",
     "start": "npm run build && electron .",

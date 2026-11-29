@@ -498,6 +498,79 @@ h1, h2, p { margin: 0 }
 .file-entry small { font-size: 10px; color: var(--muted); white-space: nowrap }
 .file-note { padding: 4px }
 .file-target { overflow-wrap: anywhere }
+.modal.github-sync-dialog { width: min(650px, calc(100vw - 36px)) }
+.github-sync-dialog .primary-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 12px; background: var(--accent); color: #24170f; font-weight: 600 }
+.github-sync-dialog > .github-sync-intro { margin: 0 0 14px; line-height: 1.6 }
+.github-sync-status { display: flex; align-items: center; gap: 12px; padding: 14px; margin-block: 0 16px; background: var(--sidebar); border: 1px solid var(--line); border-radius: 6px }
+.github-sync-status > svg, .github-sync-status > button { flex-shrink: 0 }
+.github-sync-status > div { flex: 1; min-width: 0 }
+.github-sync-status strong { overflow-wrap: anywhere }
+.github-sync-status > div > p { margin: 5px 0 0; line-height: 1.5 }
+.github-sync-account-meta { display: flex; align-items: baseline; gap: 4px 14px; flex-wrap: wrap }
+.github-sync-dialog .github-sign-in { min-width: 70px }
+.github-device-code, .github-sync-setup, .github-conflicts { padding: 12px; margin-block: 12px; background: var(--sidebar); border: 1px solid var(--line); border-radius: 6px }
+.github-device-code > strong { display: block; font-size: 24px; letter-spacing: 3px; margin-top: 12px; text-align: center; user-select: all }
+.github-sync-dialog label:not(.checkbox-label) { display: block; margin-block: 9px }
+.github-sync-dialog label:not(.checkbox-label) input { display: block; margin-top: 5px; width: 100% }
+.github-sync-dialog .checkbox-label { display: flex; align-items: center; gap: 7px; margin-block: 12px }
+.github-sync-dialog .checkbox-label input { width: auto; margin: 0 }
+.github-sync-preparation > .checkbox-label { margin: 0 }
+.github-sync-dialog .github-sync-preparation > p { margin: 6px 0 0 22px; line-height: 1.5 }
+.github-unlock { padding: 0 0 16px; margin: 0 0 16px; border-bottom: 1px solid var(--line) }
+.github-password-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px }
+.github-password-fields.single { grid-template-columns: minmax(0, 1fr) }
+.github-sync-dialog .github-password-fields > label { margin: 0; min-width: 0 }
+.github-sync-dialog .github-unlock > p { margin: 9px 0 14px; line-height: 1.6 }
+.github-sync-dialog .github-unlock > .github-unlock-note { margin: 8px 0 0; font-size: 12px }
+.github-unlock-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap }
+.github-unlock-actions > .checkbox-label { margin: 0 }
+.github-unlock-actions > button { margin-left: auto }
+.github-sync-options { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0; margin: 12px 0 }
+.github-sync-options > div > .checkbox-label { margin: 0 }
+.github-sync-dialog .github-sync-options p { margin: 4px 0 0 22px; line-height: 1.5; font-size: 12px }
+.github-sync-options > button { flex-shrink: 0 }
+.github-sync-last { font-variant-numeric: tabular-nums; overflow-wrap: anywhere }
+.github-sync-footer { display: flex; align-items: center; justify-content: space-between; gap: 9px; flex-wrap: wrap; margin-top: 12px }
+.github-sync-footer > .text-button { padding: 4px 0; color: var(--muted); font-size: 12px }
+.modal.cloud-sync-dialog { width: min(680px, calc(100vw - 36px)); padding: 20px }
+.cloud-sync-dialog .modal-title { margin-bottom: 18px }
+.github-sync-panel > h3 { margin: 0 0 7px; font-size: 14px }
+.github-sync-panel > .github-sync-intro { margin-bottom: 12px; font-size: 12px }
+.github-sync-panel .github-sync-status { padding: 12px; margin-bottom: 14px }
+.github-sync-panel .github-sync-account-meta { font-size: 12px }
+.github-overwrite-controls { margin-top: 12px; border: 1px solid var(--line); border-radius: 6px }
+.github-overwrite-controls > summary { display: flex; align-items: center; gap: 6px; cursor: pointer; list-style: none; padding: 9px 10px }
+.github-overwrite-controls > summary::-webkit-details-marker { display: none }
+.github-overwrite-controls > summary > small { margin-left: auto; font-size: 12px }
+.github-overwrite-controls[open] > summary > svg { transform: rotate(90deg) }
+.github-overwrite-grid { padding: 0 10px }
+.github-overwrite-grid > section { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 10px; padding: 12px 0; border-top: 1px solid var(--line) }
+.github-overwrite-grid > section > div { min-width: 0 }
+.github-sync-dialog .github-overwrite-grid p { margin: 4px 0 0; line-height: 1.5; font-size: 12px }
+.github-sync-dialog .github-overwrite-grid .checkbox-label { margin: 0; font-size: 12px; white-space: nowrap }
+.github-overwrite-grid button { min-width: 82px }
+.cloud-provider-section { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line) }
+.cloud-provider-section > h3 { margin: 0 0 6px; font-size: 14px }
+.cloud-provider-grid { display: grid }
+.cloud-provider-card { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 13px 0 }
+.cloud-provider-card + .cloud-provider-card { border-top: 1px solid var(--line) }
+.cloud-provider-card > svg { color: var(--muted); flex-shrink: 0 }
+.cloud-provider-details { flex: 1; min-width: 0 }
+.cloud-provider-heading { display: flex; align-items: baseline; gap: 10px }
+.cloud-provider-heading > span { font-size: 12px }
+.cloud-provider-details > p { margin: 4px 0 0; font-size: 12px; overflow-wrap: anywhere; line-height: 1.5 }
+.cloud-provider-card > button { min-width: 70px; flex-shrink: 0 }
+@media (max-width: 540px) {
+  .github-password-fields { grid-template-columns: minmax(0, 1fr) }
+  .github-overwrite-grid > section { grid-template-columns: minmax(0, 1fr) auto }
+  .github-overwrite-grid > section > div { grid-column: 1 / -1 }
+  .github-overwrite-controls > summary > small { display: none }
+  .github-sync-status { gap: 9px; padding: 12px }
+}
+.github-application-settings { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 10px }
+.github-application-settings summary { cursor: pointer; color: var(--muted) }
+.github-application-settings p { margin-top: 8px }
+.github-conflicts ul { max-height: 150px; overflow: auto; padding-left: 22px }
 .edit-remote { align-self: flex-start }
 .transfer { display: grid; grid-template-columns: 1fr auto; gap: 3px; padding: 6px; background: var(--surface); border-radius: 5px; font-size: 11px }
 .transfer span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }

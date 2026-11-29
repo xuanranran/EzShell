@@ -1,0 +1,10 @@
+{
+  "name": "EzShell Private Sync",
+  "url": "https://github.com/xuanranran/EzShell",
+  "description": "Encrypted personal EzShell configuration synchronization for Windows and macOS.",
+  "public": true,
+  "hook_attributes": { "url": "https://github.com/xuanranran/EzShell", "active": false },
+  "request_oauth_on_install": false,
+  "default_permissions": { "contents": "write", "metadata": "read", "administration": "write" },
+  "default_events": []
+}

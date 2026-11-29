@@ -3,6 +3,29 @@ import type { DesktopApi, SessionEvent, TermiusView, Transfer } from '../shared/
 
 const invoke = (method: string, ...args: unknown[]) => ipcRenderer.invoke('workbench:' + method, ...args)
 const api: DesktopApi = {
+  githubSyncView: () => invoke('githubSyncView'),
+  githubSyncConfigure: (...args) => invoke('githubSyncConfigure', ...args),
+  githubSyncLogin: prepare => invoke('githubSyncLogin', prepare),
+  githubSyncPrepare: () => invoke('githubSyncPrepare'),
+  githubSyncCancelLogin: () => invoke('githubSyncCancelLogin'),
+  githubSyncUnlock: (...args) => invoke('githubSyncUnlock', ...args),
+  githubSyncNow: resolution => invoke('githubSyncNow', resolution),
+  githubSyncOverwrite: (...args) => invoke('githubSyncOverwrite', ...args),
+  githubSyncAutomatic: enabled => invoke('githubSyncAutomatic', enabled),
+  githubSyncLock: () => invoke('githubSyncLock'),
+  githubSyncDisconnect: () => invoke('githubSyncDisconnect'),
+  githubSyncOpen: target => invoke('githubSyncOpen', target),
+  githubSyncPreferences: value => invoke('githubSyncPreferences', value),
+  onGitHubSync: listener => {
+    const callback = (_: unknown, view: Parameters<typeof listener>[0]) => listener(view)
+    ipcRenderer.on('workbench:githubSync', callback)
+    return () => { ipcRenderer.removeListener('workbench:githubSync', callback) }
+  },
+  onGitHubSyncApplied: listener => {
+    const callback = (_: unknown, preferences: Parameters<typeof listener>[0]) => listener(preferences)
+    ipcRenderer.on('workbench:githubSyncApplied', callback)
+    return () => { ipcRenderer.removeListener('workbench:githubSyncApplied', callback) }
+  },
   platform: process.platform,
   appUpdateVersion: () => invoke('appUpdateVersion'),
   checkAppUpdate: () => invoke('checkAppUpdate'),
@@ -49,6 +72,14 @@ const api: DesktopApi = {
   exportWorkspace: item => invoke('exportWorkspace', item),
   openVendor: () => invoke('openVendor'),
   finalShellPull: credentials => invoke('finalShellPull', credentials),
+  finalShellView: () => invoke('finalShellView'),
+  finalShellRefresh: () => invoke('finalShellRefresh'),
+  finalShellLogout: () => invoke('finalShellLogout'),
+  onFinalShell: listener => {
+    const callback = (_: unknown, view: Parameters<typeof listener>[0]) => listener(view)
+    ipcRenderer.on('workbench:finalShell', callback)
+    return () => { ipcRenderer.removeListener('workbench:finalShell', callback) }
+  },
   termiusView: () => invoke('termiusView'),
   termiusLogin: credentials => invoke('termiusLogin', credentials),
   termiusLogout: () => invoke('termiusLogout'),

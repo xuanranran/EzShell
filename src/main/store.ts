@@ -2,10 +2,17 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, realpath, rename, rm, writeFile, readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { z } from 'zod'
+import type { SyncPreferences } from '../shared/github-sync'
 import { type Host, type HostInput, type ImportSource, type KeyProfile, type LibraryChange, type LibraryItem, type LibraryView, type ProxyInput, type ProxyProfile, type QuickInput, type Resources, type Workspace, connectionIdentity, hostSchema, quickSchema } from '../shared/api'
 
 type Removed = { id: string; name: string; hosts: Host[]; groups: string[] }
-type State = Workspace & Resources & { fingerprints: Record<string, string>; hostPublicKeys: Record<string, string>; secrets: Record<string, string>; proxySecrets: Record<string, string>; groups: string[]; trash: Removed[]; downloadFolder?: string }
+type State = Workspace & Resources & { fingerprints: Record<string, string>; hostPublicKeys: Record<string, string>; secrets: Record<string, string>; proxySecrets: Record<string, string>; groups: string[]; trash: Removed[]; downloadFolder?: string; syncPreferences?: SyncPreferences }
+export type SyncedStoreState = Pick<State, 'hosts' | 'commands' | 'history' | 'keys' | 'proxies' | 'fingerprints' | 'hostPublicKeys' | 'secrets' | 'proxySecrets' | 'groups' | 'syncPreferences'>
+const syncFileChange = z.object({ name: z.enum(['termius-session.json', 'finalshell-session.json']),
+  before: z.string().max(256 * 1024).optional(), after: z.string().max(256 * 1024).optional() }).strict()
+export type SyncFileChange = z.infer<typeof syncFileChange>
+const syncJournal = z.object({ version: z.literal(1), nextHash: z.string().regex(/^[a-f\d]{64}$/), files: z.array(syncFileChange).max(2) }).strict()
+const stateHash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const fresh = (): State => ({ hosts: [], commands: [], history: [], keys: [], proxies: [], fingerprints: {}, hostPublicKeys: {}, secrets: {}, proxySecrets: {}, groups: [], trash: [] })
 const nested = (group: string, root: string) => group === root || group.startsWith(root + ' / ')
 const hasGroup = (state: State, group: string) => !group || state.groups.some(value => nested(value, group)) ||
@@ -48,10 +55,111 @@ export function parseConnectionText(text: string): { backup: Backup; invalid: nu
 export class Store {
   private state = fresh()
   private pending: Promise<unknown> = Promise.resolve()
+  private revision = 0
+  private changes = new Set<() => void>()
+  private recoveryRequired = false
 
-  constructor(private readonly file: string) {}
+  constructor(private readonly file: string, private readonly syncWrite = writeAtomic) {}
+
+  captureSync() { return { state: structuredClone(this.state), revision: this.revision } }
+  onChange(listener: () => void) { this.changes.add(listener); return () => { this.changes.delete(listener) } }
+  async setSyncPreferences(value: SyncPreferences) {
+    if (JSON.stringify(this.state.syncPreferences ?? {}) === JSON.stringify(value)) return
+    await this.update(next => { next.syncPreferences = value })
+  }
+  private journalFile() { return this.file + '.sync-transaction' }
+  get syncBackupDirectory() { return path.join(path.dirname(this.file), 'sync-backups') }
+  private async saveSyncSnapshot() {
+    const directory = this.syncBackupDirectory
+    await mkdir(directory, { recursive: true, mode: 0o700 })
+    const names = (await readdir(directory, { withFileTypes: true })).filter(item => item.isFile() && /^\d{13}-[a-f\d]{12}-[a-f\d-]{36}\.json$/.test(item.name))
+      .map(item => item.name).sort().reverse()
+    const accounts: Record<string, string | null> = {}
+    for (const name of ['termius-session.json', 'finalshell-session.json']) {
+      const content = await this.readOptional(path.join(path.dirname(this.file), name))
+      accounts[name] = content === undefined ? null : z.string().parse(JSON.parse(content))
+    }
+    const snapshot = { workspace: this.state, accounts }, hash = stateHash(snapshot)
+    if (names[0]) {
+      try {
+        const latest = path.join(directory, names[0])
+        if ((await stat(latest)).size <= 32 * 1024 * 1024 && JSON.parse(await readFile(latest, 'utf8')).hash === hash) return
+      } catch { /* An older damaged snapshot must not prevent a new recovery point. */ }
+    }
+    const stamp = Math.max(Date.now(), Number(names[0]?.slice(0, 13) ?? 0) + 1)
+    const name = `${stamp}-${hash.slice(0, 12)}-${randomUUID()}.json`
+    await this.syncWrite(path.join(directory, name), { format: 'ezshell-local-recovery', version: 1, created: stamp, hash, ...snapshot })
+    // Only regular files with this application's generated names are retained.
+    for (const old of names.slice(4)) await rm(path.join(directory, old), { force: true }).catch(() => {})
+  }
+  private async readOptional(file: string) { return readFile(file, 'utf8').catch(error => { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error }) }
+  private async writeSyncFile(change: SyncFileChange, direction: 'before' | 'after') {
+    const file = path.join(path.dirname(this.file), change.name), content = change[direction]
+    if (content === undefined) await rm(file, { force: true })
+    else await this.syncWrite(file, JSON.parse(content))
+  }
+  private async recoverSync(forceRollback = false) {
+    const content = await this.readOptional(this.journalFile())
+    if (content === undefined) return
+    if (content.length > 1024 * 1024) throw new Error('同步恢复记录过大，请保留本机文件并检查恢复副本。')
+    const journal = syncJournal.parse(JSON.parse(content))
+    if (new Set(journal.files.map(file => file.name)).size !== journal.files.length) throw new Error('同步恢复记录包含重复文件。')
+    const equal = (a: string | undefined, b: string | undefined) => a === undefined || b === undefined ? a === b : JSON.stringify(JSON.parse(a)) === JSON.stringify(JSON.parse(b))
+    const workspace = await this.readOptional(this.file)
+    let committed = false
+    try { committed = !forceRollback && workspace !== undefined && stateHash(JSON.parse(workspace)) === journal.nextHash } catch { /* Restore the recovery copy below. */ }
+    for (const file of journal.files) {
+      const current = await this.readOptional(path.join(path.dirname(this.file), file.name))
+      if (!equal(current, file.before) && !equal(current, file.after)) throw new Error('云账号在恢复期间发生变化，已停止写入；请保留本机文件并检查恢复副本。')
+      if (!equal(current, file.after)) committed = false
+    }
+    if (!committed) {
+      const previous = JSON.parse(await readFile(this.file + '.before-github-sync', 'utf8'))
+      for (const file of journal.files) await this.writeSyncFile(file, 'before')
+      await this.syncWrite(this.file, previous)
+    }
+    await rm(this.journalFile(), { force: true })
+  }
+  applySync(state: SyncedStoreState, expectedRevision: number, files: SyncFileChange[] = []) {
+    const result = this.pending.then(async () => {
+      if (this.recoveryRequired) throw new Error('上次同步尚未恢复完成，请重启应用后重试。')
+      if (this.revision !== expectedRevision) throw new Error('本机配置在同步期间已改变，请重试同步。')
+      files = z.array(syncFileChange).max(2).parse(files)
+      if (new Set(files.map(file => file.name)).size !== files.length) throw new Error('同步包含重复账号文件。')
+      for (const file of files) if (await this.readOptional(path.join(path.dirname(this.file), file.name)) !== file.before) throw new Error('云账号登录在同步期间已改变，请重试。')
+      const next = { ...structuredClone(this.state), ...state }
+      await this.saveSyncSnapshot()
+      await this.syncWrite(this.file + '.before-github-sync', this.state)
+      for (const file of files) if (file.before !== undefined) await this.syncWrite(path.join(path.dirname(this.file), file.name + '.before-github-sync'), JSON.parse(file.before))
+      await this.syncWrite(this.journalFile(), { version: 1, nextHash: stateHash(next), files })
+      try {
+        for (const file of files) await this.writeSyncFile(file, 'after')
+        await this.syncWrite(this.file, next)
+      } catch (error) {
+        this.recoveryRequired = true
+        try { await this.recoverSync(true); this.recoveryRequired = false }
+        catch { throw new Error('同步写入中断，恢复副本已保留。请重启应用完成恢复后再同步。') }
+        throw error
+      }
+      this.state = next; this.revision++
+      try { await rm(this.journalFile(), { force: true }) }
+      catch { this.recoveryRequired = true; throw new Error('配置已应用，但恢复记录未能清理。请重启应用后继续，避免部分写入。') }
+      for (const listener of this.changes) { try { listener() } catch { /* A committed change remains committed. */ } }
+    })
+    this.pending = result.catch(() => {}); return result
+  }
+  accountUpdate<T>(action: () => Promise<T>): Promise<T> {
+    const result = this.pending.then(async () => {
+      if (this.recoveryRequired) throw new Error('请先重启应用完成同步恢复。')
+      const value = await action(); this.revision++
+      for (const listener of this.changes) { try { listener() } catch { /* Preserve committed account changes. */ } }
+      return value
+    })
+    this.pending = result.catch(() => {}); return result
+  }
 
   async load() {
+    await this.recoverSync()
     try {
       const data = JSON.parse(await readFile(this.file, 'utf8')) as Partial<State>
       this.state = { ...fresh(), ...data }
@@ -162,12 +270,15 @@ export class Store {
   hostPublicKey(endpoint: string) { return this.state.hostPublicKeys[endpoint] }
   hostKeyEndpoints() { return Object.keys(this.state.hostPublicKeys) }
 
-  private update<T>(change: (next: State) => T): Promise<T> {
+  private update<T>(change: (next: State) => T | Promise<T>): Promise<T> {
     const result = this.pending.then(async () => {
+      if (this.recoveryRequired) throw new Error('请先重启应用完成同步恢复。')
       const next = structuredClone(this.state)
-      const output = change(next)
+      const output = await change(next)
       await writeAtomic(this.file, next)
       this.state = next
+      this.revision++
+      for (const listener of this.changes) { try { listener() } catch { /* Observers must not roll back a saved change. */ } }
       return output
     })
     this.pending = result.catch(() => {})

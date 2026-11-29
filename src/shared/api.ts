@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { RemotePathChange } from './remote-paths'
+import type { GitHubSyncResolution, GitHubSyncView, SyncPreferences } from './github-sync'
 
 export const localShellSchema = z.enum(['default', 'powershell', 'pwsh', 'cmd', 'wsl', 'git-bash', 'bash', 'zsh', 'fish', 'sh'])
 export const remoteShellSchema = z.enum(['bash', 'zsh', 'fish', 'sh', 'ash'])
@@ -46,6 +47,7 @@ export const finalShellCredentials = z.object({
 })
 export type FinalShellCredentials = z.infer<typeof finalShellCredentials>
 export type FinalShellResult = { added: number; skipped: number; commandsAdded: number; snapshots: number }
+export type FinalShellView = { username?: string; refreshed?: number; syncing: boolean; error?: string }
 
 export const termiusCredentials = z.object({
   email: z.email().max(254), password: z.string().min(1).max(4096), otp: z.string().trim().min(1).max(32).optional(),
@@ -132,6 +134,21 @@ export type EditorApi = {
 }
 
 export interface DesktopApi {
+  githubSyncView(): Promise<GitHubSyncView>
+  githubSyncConfigure(clientId: string, slug: string): Promise<GitHubSyncView>
+  githubSyncLogin(prepare?: boolean): Promise<GitHubSyncView>
+  githubSyncPrepare(): Promise<GitHubSyncView>
+  githubSyncCancelLogin(): Promise<GitHubSyncView>
+  githubSyncUnlock(password: string, remember: boolean): Promise<GitHubSyncView>
+  githubSyncNow(resolution?: GitHubSyncResolution): Promise<GitHubSyncView>
+  githubSyncOverwrite(direction: 'upload' | 'download', confirmed: boolean): Promise<GitHubSyncView>
+  githubSyncAutomatic(enabled: boolean): Promise<GitHubSyncView>
+  githubSyncLock(): Promise<GitHubSyncView>
+  githubSyncDisconnect(): Promise<GitHubSyncView>
+  githubSyncOpen(target: 'repository' | 'install' | 'create' | 'device' | 'register' | 'backups'): Promise<void>
+  githubSyncPreferences(value: SyncPreferences): Promise<void>
+  onGitHubSync(listener: (view: GitHubSyncView) => void): () => void
+  onGitHubSyncApplied(listener: (preferences: SyncPreferences) => void): () => void
   platform: NodeJS.Platform
   appUpdateVersion(): Promise<string | null>
   checkAppUpdate(): Promise<AppUpdate | null>
@@ -166,6 +183,10 @@ export interface DesktopApi {
   exportWorkspace(item?: LibraryItem): Promise<boolean>
   openVendor(): Promise<void>
   finalShellPull(credentials: FinalShellCredentials): Promise<FinalShellResult>
+  finalShellView(): Promise<FinalShellView>
+  finalShellRefresh(): Promise<FinalShellResult>
+  finalShellLogout(): Promise<FinalShellView>
+  onFinalShell(listener: (view: FinalShellView) => void): () => void
   termiusView(): Promise<TermiusView>
   termiusLogin(credentials: TermiusCredentials): Promise<TermiusView>
   termiusLogout(): Promise<void>
