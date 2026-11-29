@@ -508,7 +508,7 @@ async function start() {
   const permissionMode = z.number().int().min(0).max(0o7777)
   handle('chmod', z.tuple([uuid, remotePath, permissionMode, permissionScopeSchema.optional(), permissionMode.optional()]),
     (...args) => connections.chmod(...args))
-  const fileMenuSelection = z.object({ count: z.number().int().min(0).max(10000), exportable: z.boolean(), paste: z.boolean() })
+  const fileMenuSelection = z.object({ count: z.number().int().min(0).max(10000), exportable: z.boolean(), paste: z.boolean(), permissions: z.boolean().optional() })
   handle('fileMenu', z.tuple([fileKindSchema.optional(), z.boolean().optional(), fileOpenPreferencesSchema.optional(), fileMenuSelection.optional()]), (...args) => fileMenu(window, ...args))
   const remotePaths = z.array(remotePath).min(1).max(50)
   handle('moveRemoteFiles', z.tuple([uuid, z.array(remotePath).min(1).max(500), remotePath]), (...args) => connections.moveFiles(...args))

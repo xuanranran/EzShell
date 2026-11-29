@@ -17,6 +17,8 @@ import type { ServerResponse } from 'node:http'
 import { proxySocket } from './proxy'
 import type { NetworkSamplingState } from './network-endpoints'
 import { diagnosticReport, measureHost, readProcessDetails, readProcesses, traceRoute, type HostSamplingState, type ProcessSamplingState } from './diagnostics'
+import { RemoteFileEdits } from './remote-file-edits'
+import { topLevelRemotePaths, type RemotePathChange } from '../shared/remote-paths'
 
 const maxText = 1024 * 1024
 type ActiveForward = { info: Forward; server: Server; sockets: Set<Socket> }
@@ -39,6 +41,23 @@ class SshCredentialError extends Error {
 
 export class Sessions {
   private readonly running = new Map<string, Session>()
+  private readonly fileEdits = new RemoteFileEdits()
+  private readonly fileMoveListeners = new Set<(session: string) => void>()
+
+  onFileMove(listener: (session: string) => void) {
+    this.fileMoveListeners.add(listener)
+    return () => { this.fileMoveListeners.delete(listener) }
+  }
+
+  releaseFile(id: string, file: FileEdit) { this.fileEdits.release(id, file) }
+
+  private movedFile(id: string, changes: RemotePathChange[]) {
+    for (const change of changes) this.fileEdits.relocate(id, change)
+    this.running.get(id)?.dragMetadata?.clear()
+    for (const notify of [...this.fileMoveListeners].map(listener => () => listener(id)).concat(() => this.publish({ id, kind: 'filesMoved', changes }))) {
+      try { notify() } catch { /* A closed UI must not turn a completed rename into a failed file operation. */ }
+    }
+  }
   private readonly retries = new Map<string, { session: string; local: string; remote: string; mode: 'upload' | 'download' | 'archive'; replace: boolean }>()
 
   private rememberTransferFailure(id: string, session: string, local: string, remote: string, mode: 'upload' | 'download' | 'archive', replace = false) {
@@ -265,6 +284,7 @@ export class Sessions {
   }
 
   private finish(session: Session, error?: string, needsCredential = false) {
+    this.fileEdits.clear(session.id)
     if (session.phase === 'closed') return
     session.phase = 'closed'
     session.abort.abort()
@@ -366,15 +386,17 @@ export class Sessions {
   }
 
   private async editableTarget(sftp: SFTPWrapper, remote: string) {
-    const info = await sftpCall<import('ssh2').Stats>(done => sftp.lstat(remote, done))
-    return info.isSymbolicLink() ? sftpCall<string>(done => sftp.realpath(remote, done)) : remote
+    return sftpCall<string>(done => sftp.realpath(remote, done))
   }
 
   async readFile(id: string, remote: string): Promise<FileEdit> {
-    const sftp = await this.sftp(id)
-    const target = await this.editableTarget(sftp, remote)
-    const contents = await this.readText(sftp, target)
-    return { path: remote, ...(target !== remote && { target }), text: new TextDecoder('utf-8', { fatal: true }).decode(contents), version: checksum(contents) }
+    return this.fileEdits.run(id, async () => {
+      const sftp = await this.sftp(id)
+      const target = await this.editableTarget(sftp, remote)
+      const contents = await this.readText(sftp, target)
+      return this.fileEdits.track(id, { path: remote, ...(target !== remote && { target }),
+        text: new TextDecoder('utf-8', { fatal: true }).decode(contents), version: checksum(contents) })
+    })
   }
 
   async verifyRegularFile(id: string, remote: string, limit: number) {
@@ -385,22 +407,25 @@ export class Sessions {
   }
 
   async writeFile(id: string, file: FileEdit) {
-    const sftp = await this.sftp(id)
-    if (Buffer.byteLength(file.text) > maxText) throw new Error('文本编辑器仅支持 1 MB 以内的文件。')
-    const target = await this.editableTarget(sftp, file.path)
-    if (target !== (file.target ?? file.path)) throw new Error('文件或符号链接的目标已改变，请重新打开后再编辑。')
-    const previous = await this.readText(sftp, target)
-    if (checksum(previous) !== file.version) throw new Error('远程文件自打开后已变化。请重新打开后再编辑。')
-    const meta = await sftpCall<import('ssh2').Stats>(done => sftp.lstat(target, done))
-    const temp = path.posix.join(path.posix.dirname(target), '.shell-workbench-' + randomUUID())
-    try {
-      await sftpVoid(done => sftp.writeFile(temp, Buffer.from(file.text), { flag: 'wx', mode: meta.mode & 0o777 }, done))
-      if (await this.editableTarget(sftp, file.path) !== target) throw new Error('文件或符号链接的目标已改变，请重新打开后再编辑。')
-      await sftpVoid(done => sftp.ext_openssh_rename(temp, target, done))
-    } finally {
-      await sftpVoid(done => sftp.unlink(temp, done)).catch(() => {})
-    }
-    return { ...file, version: checksum(Buffer.from(file.text)) }
+    return this.fileEdits.run(id, async () => {
+      file = this.fileEdits.resolve(id, file)
+      const sftp = await this.sftp(id)
+      if (Buffer.byteLength(file.text) > maxText) throw new Error('文本编辑器仅支持 1 MB 以内的文件。')
+      const target = await this.editableTarget(sftp, file.path)
+      if (target !== (file.target ?? file.path)) throw new Error('文件或符号链接的目标已改变，请重新打开后再编辑。')
+      const previous = await this.readText(sftp, target)
+      if (checksum(previous) !== file.version) throw new Error('远程文件自打开后已变化。请重新打开后再编辑。')
+      const meta = await sftpCall<import('ssh2').Stats>(done => sftp.lstat(target, done))
+      const temp = path.posix.join(path.posix.dirname(target), '.shell-workbench-' + randomUUID())
+      try {
+        await sftpVoid(done => sftp.writeFile(temp, Buffer.from(file.text), { flag: 'wx', mode: meta.mode & 0o777 }, done))
+        if (await this.editableTarget(sftp, file.path) !== target) throw new Error('文件或符号链接的目标已改变，请重新打开后再编辑。')
+        await sftpVoid(done => sftp.ext_openssh_rename(temp, target, done))
+      } finally {
+        await sftpVoid(done => sftp.unlink(temp, done)).catch(() => {})
+      }
+      return this.fileEdits.saved(id, { ...file, version: checksum(Buffer.from(file.text)) })
+    })
   }
 
   private async readText(sftp: SFTPWrapper, remote: string) {
@@ -535,39 +560,58 @@ export class Sessions {
   }
 
   async rename(id: string, parent: string, oldName: string, newName: string) {
-    const sftp = await this.sftp(id)
-    await sftpVoid(done => sftp.rename(path.posix.join(parent, oldName), path.posix.join(parent, newName), done))
+    return this.fileEdits.run(id, async () => {
+      const sftp = await this.sftp(id)
+      const from = path.posix.join(parent, oldName)
+      const to = path.posix.join(parent, newName)
+      if (from === to) return
+      if (await remoteStat(sftp, to)) throw new Error(`目标目录已有同名项目：${newName}`)
+      const canonicalParent = await sftpCall<string>(done => sftp.realpath(parent, done))
+      await sftpVoid(done => sftp.rename(from, to, done))
+      const canonicalFrom = path.posix.join(canonicalParent, oldName)
+      this.movedFile(id, [{ from, to }, ...(canonicalFrom !== from ?
+        [{ from: canonicalFrom, to: path.posix.join(canonicalParent, newName) }] : [])])
+    })
   }
 
   async moveFiles(id: string, sources: string[], destination: string) {
-    const sftp = await this.sftp(id)
-    const real = (target: string) => sftpCall<string>(done => sftp.realpath(target, done))
-    const folder = path.posix.normalize(await real(destination))
-    if (!(await sftpCall<import('ssh2').Stats>(done => sftp.stat(folder, done))).isDirectory()) throw new Error('移动目标必须是远程目录。')
-    const plan = new Map<string, string>()
-    const names = new Set<string>()
-    for (const source of sources) {
-      const normalized = path.posix.normalize(source).replace(/\/$/, '')
-      if (!normalized.startsWith('/') || normalized === '/') throw new Error('请选择远程目录内的项目。')
-      const name = path.posix.basename(normalized)
-      const from = path.posix.join(await real(path.posix.dirname(normalized)), name)
-      const to = path.posix.join(folder, name)
-      if (from === to || plan.has(from)) continue
-      if (folder === from || folder.startsWith(from + '/')) throw new Error('不能将目录移动到自身或子目录。')
-      if (names.has(name) || await remoteStat(sftp, to)) throw new Error(`目标目录已有同名项目：${name}`)
-      if (!await remoteStat(sftp, from)) throw new Error(`源项目已不存在：${name}`)
-      names.add(name)
-      plan.set(from, to)
-    }
-    let moved = 0
-    for (const [from, to] of plan) {
-      try { await sftpVoid(done => sftp.rename(from, to, done)); moved++ }
-      catch (failure) {
-        const detail = failure instanceof Error ? failure.message : String(failure)
-        throw new Error(`已移动 ${moved} 项，移动 ${path.posix.basename(from)} 时中断。${detail}`)
+    return this.fileEdits.run(id, async () => {
+      const sftp = await this.sftp(id)
+      const real = (target: string) => sftpCall<string>(done => sftp.realpath(target, done))
+      const folder = path.posix.normalize(await real(destination))
+      if (!(await sftpCall<import('ssh2').Stats>(done => sftp.stat(folder, done))).isDirectory()) throw new Error('移动目标必须是远程目录。')
+      const plan = new Map<string, string>()
+      const names = new Set<string>()
+      const aliases = new Map<string, string>()
+      for (const source of topLevelRemotePaths(sources.map(source => path.posix.normalize(source).replace(/\/$/, '')))) {
+        const normalized = path.posix.normalize(source).replace(/\/$/, '')
+        if (!normalized.startsWith('/') || normalized === '/') throw new Error('请选择远程目录内的项目。')
+        const name = path.posix.basename(normalized)
+        const from = path.posix.join(await real(path.posix.dirname(normalized)), name)
+        const to = path.posix.join(folder, name)
+        if (from === to || plan.has(from)) continue
+        if (folder === from || folder.startsWith(from + '/')) throw new Error('不能将目录移动到自身或子目录。')
+        if (names.has(name) || await remoteStat(sftp, to)) throw new Error(`目标目录已有同名项目：${name}`)
+        if (!await remoteStat(sftp, from)) throw new Error(`源项目已不存在：${name}`)
+        names.add(name)
+        plan.set(from, to)
+        aliases.set(from, normalized)
       }
-    }
-    return moved
+      let moved = 0
+      for (const [from, to] of plan) {
+        try {
+          await sftpVoid(done => sftp.rename(from, to, done))
+          moved++
+          const alias = aliases.get(from)!
+          this.movedFile(id, [{ from, to }, ...(alias !== from ? [{ from: alias, to }] : [])])
+        }
+        catch (failure) {
+          const detail = failure instanceof Error ? failure.message : String(failure)
+          throw new Error(`已移动 ${moved} 项，移动 ${path.posix.basename(from)} 时中断。${detail}`)
+        }
+      }
+      return moved
+    })
   }
 
   async describeDragFiles(id: string, paths: string[]): Promise<DragFile[]> {

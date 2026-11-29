@@ -8,7 +8,7 @@ import type { Sessions } from './sessions'
 import { writeAtomic } from './store'
 
 export function fileMenu(window: BrowserWindow, kind?: FileEntry['kind'], tree = false, preferences: FileOpenPreferences = { mode: 'text', editor: 'builtIn' },
-  selection = { count: kind ? 1 : 0, exportable: kind === 'file', paste: false }) {
+  selection: { count: number; exportable: boolean; paste: boolean; permissions?: boolean } = { count: kind ? 1 : 0, exportable: kind === 'file', paste: false }) {
   return new Promise<FileMenuAction | null>(resolve => {
     let picked: FileMenuAction | null = null
     const item = (label: string, action: FileMenuAction, enabled = true): MenuItemConstructorOptions =>
@@ -18,7 +18,6 @@ export function fileMenu(window: BrowserWindow, kind?: FileEntry['kind'], tree =
       ({ ...item(label, action), type: 'radio', checked })
     const selected = selection.count > 0
     const single = selection.count === 1
-    const file = single && kind === 'file'
     const transferActions = [item('剪切', 'cut', selected), item('移动到这里', 'paste', selection.paste)]
     const treeItems = [item('刷新', 'refresh'), item('新建文件夹', 'mkdir'), separator,
       item('重命名…', 'rename', selected), item('删除…', 'delete', selected), item('快速删除（rm 命令）', 'quickDelete', selected), separator,
@@ -39,7 +38,7 @@ export function fileMenu(window: BrowserWindow, kind?: FileEntry['kind'], tree =
       item('打包传输…', 'archive', single), separator,
       { label: '新建', submenu: [item('文件夹', 'mkdir'), item('文件', 'createFile')] },
       item('重命名…', 'rename', single), item('删除…', 'delete', selected), item('快速删除（rm 命令）', 'quickDelete', selected),
-      separator, item('文件权限…', 'permissions', file || (single && kind === 'directory')),
+      separator, item('文件权限…', 'permissions', selected && (selection.permissions ?? kind !== 'link')),
     ]).popup({ window, callback: () => setTimeout(() => resolve(picked), 0) })
   })
 }
@@ -138,6 +137,7 @@ export class RemoteFileTools {
     }
     const folder = await mkdtemp(path.join(this.temp, 'workbench-file-'))
     const local = path.join(folder, 'remote' + (/^\.[a-z0-9]{1,12}$/.test(extension) ? extension : '.txt'))
+    let editing: FileEdit | undefined
     try {
       if (!editor) {
         await this.sessions.transfer(id, local, remote, false)
@@ -146,7 +146,7 @@ export class RemoteFileTools {
         this.views.add(folder)
         return null
       }
-      const file = await this.sessions.readFile(id, remote)
+      const file = editing = await this.sessions.readFile(id, remote)
       await writeFile(local, file.text, { mode: 0o600, flag: 'wx' })
       const child = spawn(editor, [local], { stdio: 'ignore', detached: true, windowsHide: false })
       await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject) })
@@ -155,6 +155,7 @@ export class RemoteFileTools {
       this.drafts.set(handle, { folder, local, session: id, file })
       return handle
     } catch (error) {
+      if (editing) this.sessions.releaseFile(id, editing)
       await this.clearFolder(folder).catch(() => {})
       throw error
     }
@@ -180,6 +181,7 @@ export class RemoteFileTools {
       } finally { await descriptor.close() }
     }
     this.drafts.delete(handle)
+    this.sessions.releaseFile(draft.session, draft.file)
     await this.clearFolder(draft.folder).catch(() => {})
   }
 
@@ -189,6 +191,7 @@ export class RemoteFileTools {
   }
 
   async dispose() {
+    for (const draft of this.drafts.values()) this.sessions.releaseFile(draft.session, draft.file)
     const folders = [...this.views, ...[...this.drafts.values()].map(draft => draft.folder)]
     await Promise.allSettled(folders.map(folder => this.clearFolder(folder)))
   }

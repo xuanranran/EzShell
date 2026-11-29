@@ -9,13 +9,23 @@ const editorPage = path.join(__dirname, '../renderer/editor.html')
 const isEditorPage = rendererSource(editorPage)
 const editorText = z.string().max(1024 * 1024)
 
-type Editor = { window: BrowserWindow; session: string; file: FileEdit; dirty: boolean; saving: boolean; confirming: boolean }
+type Editor = { window: BrowserWindow; session: string; path: string; file: FileEdit; dirty: boolean; saving: boolean; confirming: boolean }
 
 export class EditorWindows {
-  private readonly windows = new Map<string, Editor>()
+  private readonly windows = new Set<Editor>()
   private readonly senders = new Map<number, Editor>()
 
   constructor(private readonly connections: Sessions, private readonly onEmpty: () => void) {
+    connections.onFileMove(session => {
+      for (const editor of this.windows) {
+        if (editor.session !== session || editor.path === editor.file.path) continue
+        editor.path = editor.file.path
+        if (!editor.window.isDestroyed()) {
+          editor.window.setTitle(`${path.posix.basename(editor.path)} · 远程文本编辑器`)
+          editor.window.webContents.send('editor:path', editor.path)
+        }
+      }
+    })
     ipcMain.handle('editor:document', event => {
       const { file } = this.authorize(event)
       return { path: file.path, text: file.text }
@@ -40,13 +50,12 @@ export class EditorWindows {
   hasOpenWindows() { return this.windows.size > 0 }
 
   async open(session: string, remote: string, signal: AbortSignal) {
-    const key = JSON.stringify([session, remote])
-    const existing = this.windows.get(key)
+    const existing = [...this.windows].find(editor => editor.session === session && editor.file.path === remote)
     if (existing) { this.reveal(existing.window); return }
     const file = await this.connections.readFile(session, remote)
-    signal.throwIfAborted()
-    const pending = this.windows.get(key)
-    if (pending) { this.reveal(pending.window); return }
+    if (signal.aborted) { this.connections.releaseFile(session, file); signal.throwIfAborted() }
+    const pending = [...this.windows].find(editor => editor.session === session && editor.file.path === file.path)
+    if (pending) { this.connections.releaseFile(session, file); this.reveal(pending.window); return }
     const title = `${path.posix.basename(file.path)} · 远程文本编辑器`
     const window = new BrowserWindow({
       width: 1050, height: 760, minWidth: 620, minHeight: 400, show: false, title, backgroundColor: '#242424',
@@ -57,9 +66,9 @@ export class EditorWindows {
         preload: path.join(__dirname, 'editor-preload.js'), sandbox: true, nodeIntegration: false, contextIsolation: true,
       },
     })
-    const editor: Editor = { window, session, file, dirty: false, saving: false, confirming: false }
+    const editor: Editor = { window, session, path: file.path, file, dirty: false, saving: false, confirming: false }
     const sender = window.webContents.id
-    this.windows.set(key, editor)
+    this.windows.add(editor)
     this.senders.set(sender, editor)
     window.removeMenu()
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -71,7 +80,8 @@ export class EditorWindows {
       if (!editor.saving && !editor.confirming) void this.confirmDiscard(editor).catch(() => {})
     })
     window.once('closed', () => {
-      this.windows.delete(key)
+      this.windows.delete(editor)
+      this.connections.releaseFile(session, editor.file)
       this.senders.delete(sender)
       if (!this.hasOpenWindows()) this.onEmpty()
     })

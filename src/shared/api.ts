@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { RemotePathChange } from './remote-paths'
 
 export const localShellSchema = z.enum(['default', 'powershell', 'pwsh', 'cmd', 'wsl', 'git-bash', 'bash', 'zsh', 'fish', 'sh'])
 export const remoteShellSchema = z.enum(['bash', 'zsh', 'fish', 'sh', 'ash'])
@@ -72,6 +73,7 @@ export type SessionEvent =
   | { id: string; kind: 'output'; data: Uint8Array | string }
   | { id: string; kind: 'status'; status: 'ready' | 'closed' | 'error'; message?: string; needsCredential?: boolean }
   | { id: string; kind: 'cwd'; path: string }
+  | { id: string; kind: 'filesMoved'; changes: RemotePathChange[] }
 export type HostTrust = { id: string; address: string; fingerprint: string; previous: string[]; algorithm?: string }
 export type FileEntry = { name: string; kind: 'directory' | 'file' | 'link'; size: number; modified: number; mode?: number; user?: string; group?: string }
 export const fileKindSchema = z.enum(['directory', 'file', 'link'])
@@ -87,7 +89,7 @@ export type NetworkMenuAction = 'ip' | 'port' | 'trace'
 export type TabMenuAction = 'duplicate' | 'connect' | 'connectAll' | 'disconnect' | 'close' | 'closeOthers' | 'closeAll'
 export type TerminalMenuAction = 'copy' | 'paste' | 'pasteSelection' | 'find' | 'clear' | 'reconnect'
 export type Directory = { path: string; entries: FileEntry[] }
-export type FileEdit = { path: string; target?: string; text: string; version: string }
+export type FileEdit = { path: string; target?: string; text: string; version: string; editId?: string }
 export type Transfer = { id: string; name: string; sessionId: string; direction: 'upload' | 'download'; destination?: string;
   status: 'running' | 'done' | 'error'; bytes: number; total: number; error?: string }
 export type Forward = { id: string; address: string; port: number; target: string; targetPort: number }
@@ -123,6 +125,7 @@ export type EditorDocument = Pick<FileEdit, 'path' | 'text'>
 export type EditorApi = {
   platform: NodeJS.Platform
   document(): Promise<EditorDocument>
+  onPathChanged(listener: (path: string) => void): () => void
   save(text: string): Promise<void>
   setDirty(dirty: boolean): void
   close(): void
@@ -198,7 +201,7 @@ export interface DesktopApi {
   removeTree(id: string, paths: string | string[]): Promise<void>
   createFile(id: string, parent: string, name: string): Promise<void>
   chmod(id: string, path: string, mode: number, scope?: PermissionScope, mask?: number): Promise<void>
-  fileMenu(kind?: FileEntry['kind'], tree?: boolean, preferences?: FileOpenPreferences, selection?: { count: number; exportable: boolean; paste: boolean }): Promise<FileMenuAction | null>
+  fileMenu(kind?: FileEntry['kind'], tree?: boolean, preferences?: FileOpenPreferences, selection?: { count: number; exportable: boolean; paste: boolean; permissions?: boolean }): Promise<FileMenuAction | null>
   copyRemotePath(path: string): Promise<void>
   processMenu(hasCommand: boolean, hasExecutable: boolean): Promise<ProcessMenuAction | null>
   copyProcessText(value: string): Promise<void>

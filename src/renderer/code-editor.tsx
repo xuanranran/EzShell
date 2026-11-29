@@ -69,6 +69,7 @@ export default function TextEditor({ file }: { file: EditorDocument }) {
   const mount = useRef<HTMLDivElement>(null)
   const editor = useRef<EditorView>(null)
   const editable = useRef(new Compartment())
+  const language = useRef(new Compartment())
   const inFlight = useRef(false)
   const [changed, setChanged] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -77,6 +78,20 @@ export default function TextEditor({ file }: { file: EditorDocument }) {
   const [invalidQuery, setInvalidQuery] = useState(false)
   const [history, setHistory] = useState({ undo: false, redo: false })
   const [position, setPosition] = useState({ line: 1, column: 1 })
+  const [remotePath, setRemotePath] = useState(file.path)
+
+  useEffect(() => {
+    let received = false
+    let active = true
+    const update = (next: string) => {
+      setRemotePath(next)
+      editor.current?.dispatch({ effects: language.current.reconfigure(syntax(next)) })
+    }
+    const unsubscribe = window.workbenchEditor.onPathChanged(next => { received = true; update(next) })
+    // Cover a move between the initial document response and this subscription.
+    void window.workbenchEditor.document().then(latest => { if (active && !received) update(latest.path) }).catch(() => {})
+    return () => { active = false; unsubscribe() }
+  }, [])
 
   async function save() {
     const view = editor.current
@@ -101,7 +116,7 @@ export default function TextEditor({ file }: { file: EditorDocument }) {
     let original: EditorState['doc']
     const state = EditorState.create({ doc: file.text, extensions: [
       file.text.includes('\r\n') ? EditorState.lineSeparator.of('\r\n') : [],
-      basicSetup, editorTheme, syntax(file.path), highlighting, editable.current.of([]), editorPhrases, search({ createPanel: createEditorSearch }),
+      basicSetup, editorTheme, language.current.of(syntax(file.path)), highlighting, editable.current.of([]), editorPhrases, search({ createPanel: createEditorSearch }),
       EditorView.contentAttributes.of({ 'aria-label': '文件内容', spellcheck: 'false' }),
       Prec.highest(keymap.of([
         { key: 'Mod-f', scope: 'editor search-panel', run: view => focusSearch(view) },
@@ -146,7 +161,7 @@ export default function TextEditor({ file }: { file: EditorDocument }) {
   return <main className="remote-editor-window" aria-label="远程文本编辑器">
     <header className="editor-titlebar"><h1>远程文本编辑器</h1></header>
     <div className="editor-toolbar">
-      <p className="mono muted editor-path" title={file.path}><FileText size={15} /><span>{file.path}</span></p>
+      <p className="mono muted editor-path" title={remotePath}><FileText size={15} /><span>{remotePath}</span></p>
       <div className="editor-actions" role="group" aria-label="文本编辑工具">
         <button type="button" className="muted-button" title="撤销（Ctrl+Z）" disabled={!history.undo || saving}
           onClick={() => editHistory(undo)}><Undo2 size={14} />撤销</button>
