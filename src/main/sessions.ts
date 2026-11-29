@@ -685,13 +685,20 @@ export class Sessions {
       const info = file.followLink ? await sftpCall<import('ssh2').Stats>(done => sftp.stat(file.remote, done)) : await remoteStat(sftp, file.remote)
       if (!info?.isFile() || info.size !== file.size || info.mtime !== file.modified) throw new Error('远程文件已变化，请重新拖动。')
       active.throwIfAborted()
-      const source = sftp.createReadStream(file.remote, { start })
+      // Finder/Explorer can close HTTP as soon as Content-Length is satisfied.
+      // Bound SFTP reads so EOF does not need another remote round trip.
+      const source = sftp.createReadStream(file.remote, { start, ...(file.size > start ? { end: file.size - 1 } : {}) })
       let last = 0
       source.on('data', (chunk: Buffer) => {
         transfer.bytes += chunk.length
         if (Date.now() - last >= 200) { last = Date.now(); this.progress({ ...transfer }) }
       })
-      await pipeline(source, destination, { signal: active })
+      try { await pipeline(source, destination, { signal: active }) }
+      catch (error) {
+        // A delayed SFTP CLOSE failure cannot undo an exact, fully ended response.
+        // Partial writes, missing EOF and receiver cancellation remain failures.
+        if (!source.readableEnded || !destination.writableFinished || transfer.bytes !== file.size) throw error
+      }
       if (transfer.bytes !== file.size) throw new Error('远程文件传输不完整。')
       transfer.status = 'done'
     } catch (error) {

@@ -1,16 +1,26 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 
 const minimum = 40
+const boundedWidth = (width: number) => Math.min(4000, Math.max(minimum, width))
+const readWidths = (key: string, count: number): number[] | undefined => {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem('column-widths:' + key) ?? 'null')
+    if (Array.isArray(saved) && saved.length === count && saved.every(value => typeof value === 'number' && Number.isFinite(value) && value > 0)) return saved.map(boundedWidth)
+  } catch { /* A missing or outdated preference uses the original layout. */ }
+}
 
 export function useColumnWidths(key: string, count: number) {
-  const [widths, setWidths] = useState<number[] | undefined>(() => {
-    try {
-      const saved: unknown = JSON.parse(localStorage.getItem('column-widths:' + key) ?? 'null')
-      if (Array.isArray(saved) && saved.length === count && saved.every(value => Number.isFinite(value) && value >= minimum && value <= 4000)) return saved
-    } catch { /* A missing or outdated preference uses the original layout. */ }
-  })
+  const [widths, setWidths] = useState<number[] | undefined>(() => readWidths(key, count))
   const finish = useRef<(() => void) | undefined>(undefined)
-  useEffect(() => () => finish.current?.(), [])
+  useLayoutEffect(() => {
+    setWidths(readWidths(key, count))
+    return () => finish.current?.()
+  }, [key, count])
+  useEffect(() => {
+    const stop = () => finish.current?.()
+    window.addEventListener('pagehide', stop); window.addEventListener('blur', stop)
+    return () => { window.removeEventListener('pagehide', stop); window.removeEventListener('blur', stop) }
+  }, [])
   const save = (next?: number[]) => {
     setWidths(next)
     try {
@@ -27,7 +37,7 @@ export function useColumnWidths(key: string, count: number) {
       event.preventDefault(); event.stopPropagation(); finish.current?.()
       const grip = event.currentTarget
       const row = grip.parentElement!.parentElement!
-      const original = Array.from(row.children, cell => cell.getBoundingClientRect().width)
+      const original = Array.from(row.children, cell => boundedWidth(cell.getBoundingClientRect().width))
       const start = event.clientX
       let next = original
       const previousCursor = document.body.style.cursor
@@ -35,9 +45,10 @@ export function useColumnWidths(key: string, count: number) {
       document.body.style.cursor = 'col-resize'; document.body.style.userSelect = 'none'
       const move = (moveEvent: PointerEvent) => {
         next = original.map((width, column) => column === index ? Math.min(4000, Math.max(minimum, width + moveEvent.clientX - start)) : width)
-        setWidths(next)
+        save(next)
       }
       const stop = () => {
+        if (finish.current !== stop) return
         grip.removeEventListener('pointermove', move); grip.removeEventListener('lostpointercapture', stop)
         grip.removeEventListener('pointerup', stop); grip.removeEventListener('pointercancel', stop)
         document.body.style.cursor = previousCursor; document.body.style.userSelect = previousSelection
@@ -53,7 +64,7 @@ export function useColumnWidths(key: string, count: number) {
       event.preventDefault(); event.stopPropagation()
       if (event.key === 'Home') { save(); return }
       const row = event.currentTarget.parentElement!.parentElement!
-      const current = Array.from(row.children, cell => cell.getBoundingClientRect().width)
+      const current = Array.from(row.children, cell => boundedWidth(cell.getBoundingClientRect().width))
       current[index] = Math.min(4000, Math.max(minimum, current[index] + (event.key === 'ArrowRight' ? 10 : -10)))
       save(current)
     }} />

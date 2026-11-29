@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from 'react'
-import { ArrowDownToLine, ArrowUp, ArrowUpToLine, ChevronDown, ChevronRight, Folder, FolderPlus, RefreshCw, Search } from 'lucide-react'
+import { ArrowDownToLine, ArrowUp, ArrowUpToLine, ChevronDown, ChevronRight, Folder, FolderPlus, RefreshCw, Search, X } from 'lucide-react'
 import type { Directory, FileEntry, FileMenuAction, FileOpenPreferences, PermissionScope, Transfer } from '../shared/api'
 import { Modal } from './app'
 import { LocalFiles } from './desktop-files'
@@ -217,7 +217,7 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
 
   useEffect(() => {
     positions.current.clear(); currentPath.current = undefined
-    choose({ selected: [] }); setCut([]); setTree({}); setOpen(new Set(['/']))
+    choose({ selected: [] }); setCut([]); setTree({}); setOpen(new Set(['/'])); setTransfer(undefined)
     setTreeSelection({ selected: [] })
     void enter('.'); void branch('/')
     return () => { ++request.current; cancelRenameTimer() }
@@ -227,8 +227,8 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
     if (event.id === id && event.kind === 'filesMoved') receiveMoves.current(event.changes)
   }), [id])
   useEffect(() => {
-    if (transfer?.status !== 'done') return
-    const timer = setTimeout(() => setTransfer(current => current === transfer ? undefined : current), 2000)
+    if (!transfer || transfer.status === 'running') return
+    const timer = setTimeout(() => setTransfer(current => current === transfer ? undefined : current), transfer.status === 'error' ? 4000 : 2000)
     return () => clearTimeout(timer)
   }, [transfer])
   useEffect(() => {
@@ -716,7 +716,8 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
       </div>
     </div>
     {transfer && <div className="transfer" role="status" title={transfer.error}><span>{transfer.name}</span>
-      <strong>{transfer.status === 'done' ? '完成' : transfer.status === 'error' ? '失败' : transfer.total ? Math.round(100 * transfer.bytes / transfer.total) + '%' : '正在传输…'}</strong>
+      <div className="transfer-state"><strong>{transfer.status === 'done' ? '完成' : transfer.status === 'error' ? '失败' : transfer.total ? Math.round(100 * transfer.bytes / transfer.total) + '%' : '正在传输…'}</strong>
+        {transfer.status !== 'running' && <button className="icon-button" type="button" title="关闭传输提示" aria-label="关闭传输提示" onClick={() => setTransfer(undefined)}><X size={14} /></button>}</div>
       {transfer.status === 'running' && <progress max={transfer.total || undefined} value={transfer.total ? transfer.bytes : undefined} />}
     </div>}
     {uploadTarget && <LocalFiles mode="upload" onClose={() => setUploadTarget(undefined)} onChoose={async paths => {
