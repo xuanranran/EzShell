@@ -13,8 +13,12 @@ import { canonical, type SyncDocument, type SyncValue } from './sync-vault'
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 const identity = z.string().uuid()
+const trustIdentity = z.union([
+  z.tuple([hostSchema.shape.host, hostSchema.shape.port]),
+  z.tuple([z.literal('termius'), termiusResumeSchema.shape.accountId, hostSchema.shape.host, hostSchema.shape.port]),
+])
 const trustEndpoint = z.string().max(1024).refine(value => {
-  try { return z.tuple([hostSchema.shape.host, hostSchema.shape.port]).safeParse(JSON.parse(value)).success } catch { return false }
+  try { return trustIdentity.safeParse(JSON.parse(value)).success } catch { return false }
 })
 const hostValue = z.object({ host: hostSchema.extend({ id: identity }), secret: secretSchema.optional() }).strict()
 const proxyValue = z.object({ proxy: proxySchema.extend({ id: identity }), secret: z.string().max(4096).optional() }).strict()
@@ -98,7 +102,8 @@ export class SyncSnapshotAdapter {
     const recent: string[] = []
     for (const [key, record] of records) {
       const value = record.value
-      switch (key.split(':')[0]) {
+      const kind = key.split(':')[0]
+      try { switch (kind) {
         case 'host': { const item = hostValue.parse(value); if (key !== 'host:' + item.host.id) throw new Error('设备连接的记录 ID 不匹配。'); delete item.host.keyPath; state.hosts.push(item.host as Host); if (item.secret) hostSecrets.set(item.host.id, item.secret); break }
         case 'proxy': { const item = proxyValue.parse(value); if (key !== 'proxy:' + item.proxy.id) throw new Error('代理的记录 ID 不匹配。'); state.proxies.push(item.proxy); if (item.secret !== undefined) proxySecrets.set(item.proxy.id, item.secret); break }
         case 'key': { const item = keyValue.parse(value); if (key !== 'key:' + item.id) throw new Error('SSH 密钥的记录 ID 不匹配。'); keys.push(item); break }
@@ -113,6 +118,14 @@ export class SyncSnapshotAdapter {
           finalShell = finalShellSessionSchema.parse(value); break
         }
         case 'trust': { const item = z.object({ endpoint: trustEndpoint, fingerprint: z.string().max(256), publicKey: z.string().max(65536).optional() }).parse(value); state.fingerprints[item.endpoint] = item.fingerprint; if (item.publicKey) state.hostPublicKeys[item.endpoint] = item.publicKey; break }
+      } } catch (error) {
+        if (error instanceof z.ZodError) {
+          const labels: Record<string, string> = { host: '设备连接', proxy: '代理', key: 'SSH 密钥', command: '快捷命令',
+            group: '连接目录', history: '命令历史', recent: '快速连接', preference: '偏好设置', termius: 'Termius 登录',
+            finalshell: 'FinalShell 登录', trust: 'SSH 主机指纹' }
+          throw new Error(`同步配置中的${labels[kind] ?? '记录'}格式无效，本机配置已保留。`)
+        }
+        throw error
       }
     }
     const hostIds = new Set(state.hosts.map(host => host.id))
