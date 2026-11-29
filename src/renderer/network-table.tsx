@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { DiagnosticSection } from '../shared/api'
+import { ResizableTable } from './column-widths'
 
 const compare = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare
 
@@ -43,15 +44,13 @@ export function NetworkTable({ section, onTrace, onProblem }: {
 
   return <div className="diagnostic-section endpoint-grid">
     {!!rows.length && section.text && <p className="diagnostic-message muted" role="status">{section.text}</p>}
-    <table className="diagnostic-table" aria-label={section.title}>
-      <colgroup>{[15, 19, 16, 10, 9, 10, 10.5, 10.5].map((width, index) => <col key={index} style={{ width: `${width}%` }} />)}</colgroup>
-      <thead><tr>{columns.map((label, column) => <th key={label} scope="col"
-        aria-sort={sort.column === column ? sort.descending ? 'descending' : 'ascending' : 'none'}
-        title={column === 4 ? '活动连接中的不同对端 IP 数' : column >= 6 ? '两次采样之间的 TCP 传输速度；首轮采样或系统未提供计数时显示 —' : undefined}>
-        <button type="button" onClick={() => setSort({ column, descending: sort.column === column ? !sort.descending : false })}>
+    <ResizableTable columnKey="network" label={section.title} labels={columns}
+      defaults={[15, 19, 16, 10, 9, 10, 10.5, 10.5].map(width => `${width}%`)}
+      sorts={columns.map((_, column) => sort.column === column ? sort.descending ? 'descending' : 'ascending' : 'none')}
+      titles={columns.map((_, column) => column === 4 ? '活动连接中的不同对端 IP 数' : column >= 6 ? '两次采样之间的 TCP 传输速度；首轮采样或系统未提供计数时显示 —' : undefined)}
+      headers={columns.map((label, column) => <button key={label} type="button" onClick={() => setSort({ column, descending: sort.column === column ? !sort.descending : false })}>
           {label}{sort.column === column && <span aria-hidden="true">{sort.descending ? ' ↓' : ' ↑'}</span>}
-        </button>
-      </th>)}</tr></thead>
+        </button>)}>
       <tbody>{rows.map(row => {
         const key = keyOf(row)
         return <tr key={key} tabIndex={0} aria-selected={selected === key} onClick={() => setSelected(key)}
@@ -64,6 +63,6 @@ export function NetworkTable({ section, onTrace, onProblem }: {
             {column >= 6 ? transferLabel(cell) : cell}
           </td>)}</tr>
       })}{!rows.length && <tr><td colSpan={columns.length}>{section.text ?? '暂无监听端口或活动连接。'}</td></tr>}</tbody>
-    </table>
+    </ResizableTable>
   </div>
 }

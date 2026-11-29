@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { X } from 'lucide-react'
 import type { DiagnosticSection, HostRegistration } from '../shared/api'
 import { DiagnosticDivider } from './diagnostic-divider'
+import { ResizableTable } from './column-widths'
 
 function HostDetails({ host, visible }: { host: string; visible: boolean }) {
   const [details, setDetails] = useState<HostRegistration | null>()
@@ -46,9 +47,7 @@ export function RouteTraceResults({ host, report, status, error }: {
       {error ? <p className="diagnostic-message field-error" role="alert">{error}</p> :
         status && <p className="diagnostic-message muted" role="status">{status}</p>}
       {report?.map(section => <div className="diagnostic-section trace-grid" key={section.title}>
-        {section.columns ? <table className="diagnostic-table trace-hop-table" aria-label={section.title}>
-          <colgroup><col style={{ width: 30 }} /><col style={{ width: 250 }} /><col style={{ width: 60 }} /><col style={{ width: 60 }} /><col /></colgroup>
-          <thead><tr>{section.columns.map((column, index) => <th scope="col" key={column} aria-label={index === 0 ? '跳数' : undefined}>{column}</th>)}</tr></thead>
+        {section.columns ? <ResizableTable columnKey="route-trace" className="trace-hop-table" label={section.title} labels={section.columns} defaults={[40, 250, 60, 60]}>
           <tbody>{section.rows?.map(([hop, ip, timings, loss, location], index) => {
             const addresses = hopAddresses(ip)
             const samples = timings && timings.split(' ')
@@ -58,7 +57,7 @@ export function RouteTraceResults({ host, report, status, error }: {
             </td><td className="trace-hop-number" title={samples ? samples.map(sample => sample + ' ms').join(' / ') : undefined}>
               {samples && samples.at(-1)}</td><td className="trace-hop-number">{loss}</td><td title={location}>{location || (addresses.length ? '—' : '')}</td></tr>
           })}</tbody>
-        </table> : <p className="diagnostic-message muted">{section.text}</p>}
+        </ResizableTable> : <p className="diagnostic-message muted">{section.text}</p>}
       </div>)}
     </div>
     {hosts.length > 0 && <>

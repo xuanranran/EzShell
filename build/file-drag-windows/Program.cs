@@ -222,7 +222,10 @@ public sealed class RemoteFiles : ComDataObject, IDataObjectAsyncCapability, IDi
         else
         {
             if (format.lindex < 0) throw new COMException("Specify a file index.", unchecked((int)0x80040068));
-            if (!source.Dropped) throw new COMException("Waiting for drop.", unchecked((int)0x8000000A));
+            // Explorer can request and inspect IStream before the mouse is
+            // released. Returning E_PENDING here makes some targets reject
+            // the entire drag. Creating a lazy stream is safe: Read itself
+            // gates all remote I/O until QueryContinueDrag accepts the drop.
             var stream = new RemoteStream(files[format.lindex], source);
             lock (streams) streams.Add(stream);
             medium = new STGMEDIUM { tymed = TYMED.TYMED_ISTREAM,

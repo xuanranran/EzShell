@@ -5,7 +5,9 @@ import { Modal } from './app'
 import { LocalFiles } from './desktop-files'
 import { fileTypeName, SystemFileIcon, useFileTypeLabels } from './system-file-icon'
 import { nextFileMatch, selectFile, type FileSelection } from './file-selection'
-import { relocateRemotePath, topLevelRemotePaths, type RemotePathChange } from '../shared/remote-paths'
+import { useColumnWidths } from './column-widths'
+import { relocateRemotePath, type RemotePathChange } from '../shared/remote-paths'
+import { useRemoteDrag } from './remote-drag'
 
 const api = () => window.workbench
 const join = (folder: string, name: string) => (folder === '/' ? '' : folder) + '/' + name
@@ -26,7 +28,6 @@ const permissionGroups = [['所有者', 6], ['组', 3], ['其他', 0]] as const
 const permissionBits = [['读取', 4], ['写入', 2], ['执行', 1]] as const
 const allPermissionBits = 0o7777
 const octalPermission = /^[0-7]{3,4}$/
-const remoteDragType = 'application/x-workbench-remote-files'
 
 function permissions(entry: FileEntry) {
   if (entry.mode === undefined) return '—'
@@ -46,6 +47,7 @@ function bytes(size: number) {
 }
 
 export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProblem(error: unknown): void }) {
+  const columnWidths = useColumnWidths('remote-files', columns.length)
   const [directory, setDirectory] = useState<Directory>()
   const [typed, setTyped] = useState('.')
   const [history, setHistory] = useState<string[]>([])
@@ -62,7 +64,6 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
   const [cut, setCut] = useState<string[]>([])
   const [dropTarget, setDropTarget] = useState<string>()
   const [changing, setChanging] = useState(false)
-  const dragged = useRef<string[] | undefined>(undefined)
   const changePending = useRef(false)
   const [busy, setBusy] = useState(false)
   const [transfer, setTransfer] = useState<Transfer>()
@@ -293,47 +294,23 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
     }, [folder, ...paths.map(parent)])
   }
 
-  function startRemoteDrag(event: DragEvent, paths: string[]) {
-    cancelRenameTimer()
-    paths = topLevelRemotePaths(paths)
-    if (busy || changing || !paths.length) { event.preventDefault(); return }
-    if (!event.shiftKey) {
-      event.preventDefault()
-      endDrag()
+  const remoteDrag = useRemoteDrag({ disabled: busy || changing || !!renaming, hover: setDropTarget, move,
+    export(paths) {
       if (paths.length > 50) { onProblem('一次最多可拖出 50 个文件或文件夹。'); return }
       void api().dragRemoteFiles(id, paths).catch(onProblem)
-      return
-    }
-    dragged.current = paths
-    event.dataTransfer.effectAllowed = 'move'
-    event.dataTransfer.setData(remoteDragType, '1')
-    const preview = document.createElement('div')
-    preview.className = 'file-drag-preview'
-    preview.textContent = paths.length > 1 ? `${paths.length} 个项目` : paths[0].split('/').at(-1)!
-    document.body.append(preview)
-    event.dataTransfer.setDragImage(preview, 12, 12)
-    requestAnimationFrame(() => preview.remove())
-  }
-
-  function endDrag() { dragged.current = undefined; setDropTarget(undefined) }
+    },
+  })
 
   function dropHandlers(path: string, file = false) {
-    const canMove = (sources: string[]) => !file && sources.some(source => parent(source) !== path) &&
-      !sources.some(source => path === source || path.startsWith(source + '/'))
     return {
+      'data-remote-drop-path': file ? undefined : path,
       onDragOver(event: DragEvent) {
         if (busy || changing) return
-        const internal = event.dataTransfer.types.includes(remoteDragType) && dragged.current
         const local = event.dataTransfer.types.includes('Files')
-        if (!internal && !local) return
-        if (internal && !canMove(internal)) {
-          event.stopPropagation()
-          setDropTarget(undefined)
-          return
-        }
+        if (!local) return
         event.preventDefault()
         event.stopPropagation()
-        event.dataTransfer.dropEffect = internal ? 'move' : 'copy'
+        event.dataTransfer.dropEffect = 'copy'
         setDropTarget(path)
       },
       onDragLeave(event: DragEvent) {
@@ -341,17 +318,12 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
         setDropTarget(previous => previous === path ? undefined : previous)
       },
       onDrop(event: DragEvent) {
-        const internal = event.dataTransfer.types.includes(remoteDragType) && dragged.current
         const local = event.dataTransfer.types.includes('Files')
-        if (!internal && !local) return
+        if (!local) return
         event.preventDefault()
         event.stopPropagation()
-        endDrag()
+        setDropTarget(undefined)
         if (busy || changing) return
-        if (internal) {
-          if (canMove(internal)) move(internal, path)
-          return
-        }
         try {
           const files = Array.from(event.dataTransfer.files, item => api().droppedFilePath(item)).filter(Boolean)
           if (files.length > 50) throw new Error('一次最多可拖入 50 个文件。')
@@ -539,11 +511,12 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
           else void enter(path)
         }}
           onKeyDown={event => treeKey(event, path, entry)}
-          draggable={path !== '/' && !renaming} onDragStart={event => {
+          draggable={false} onPointerDown={event => {
+            cancelRenameTimer()
             const paths = treeSelection.selected.includes(path) ? treeSelection.selected : [path]
-            if (paths.includes('/')) { event.preventDefault(); return }
-            startRemoteDrag(event, paths)
-          }} onDragEnd={endDrag}>
+            if (paths.includes('/')) return
+            remoteDrag.begin(event, paths, () => setTreeSelection({ selected: paths, anchor: path, focused: path }))
+          }}>
           <SystemFileIcon name={label} kind="directory" opened={expanded} /><span>{label}</span>
         </button>}
       </div>
@@ -677,7 +650,7 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
   }
   const deleting = action?.kind === 'delete' || action?.kind === 'quickDelete'
 
-  return <div className="files-pane">
+  return <div className="files-pane" onClickCapture={remoteDrag.click}>
     <div className="file-tools">
       <form className="remote-path" onSubmit={event => { event.preventDefault(); void enter(typed) }}><Folder size={14} />
         <input className="mono" aria-label="远程目录" value={typed} onChange={event => setTyped(event.target.value)} /></form>
@@ -702,6 +675,7 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
     <div className="file-split">
       <nav className="remote-tree" aria-label="远程目录树" ref={treeView}>{treeNode('/', '/', 0)}</nav>
       <div ref={fileView} className={dropTarget === current && current ? 'file-list drag-target' : 'file-list'}
+        style={columnWidths.gridStyle}
         role="grid" aria-label="远程文件列表" aria-multiselectable="true" tabIndex={0}
         aria-activedescendant={focused && entries?.some(entry => entry.name === focused) ? `${id}-file-${encodeURIComponent(focused)}` : undefined}
         {...(current ? dropHandlers(current) : {})} onContextMenu={event => { event.preventDefault(); void menu() }}
@@ -711,18 +685,24 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
           if ((event.target as HTMLElement).closest('.file-entry, .file-columns')) return
           cancelRenameTimer(); setRenaming(undefined); choose({ selected: [] }); fileView.current?.focus({ preventScroll: true })
         }}>
-        <div className="file-columns" role="row">{columns.map(([key, label]) => <button key={key} role="columnheader"
-          aria-sort={sort.key === key ? sort.descending ? 'descending' : 'ascending' : 'none'}
-          onClick={() => { cancelRenameTimer(); setSort({ key, descending: sort.key === key && !sort.descending }) }}>{label}{sort.key === key ? sort.descending ? ' ↓' : ' ↑' : ''}</button>)}</div>
+        <div className="file-columns" role="row">{columns.map(([key, label], index) => <div key={key} role="columnheader"
+          aria-sort={sort.key === key ? sort.descending ? 'descending' : 'ascending' : 'none'}>
+          <button onClick={() => { cancelRenameTimer(); setSort({ key, descending: sort.key === key && !sort.descending }) }}>{label}{sort.key === key ? sort.descending ? ' ↓' : ' ↑' : ''}</button>
+          {columnWidths.handle(index, label)}</div>)}</div>
         {entries?.map(entry => {
           const path = join(current!, entry.name)
           const isSelected = selectedNames.has(entry.name)
           return <div className={`file-entry${isSelected ? ' selected' : ''}${focused === entry.name ? ' focused' : ''}${path === dropTarget ? ' drag-target' : ''}${cutPaths.has(path) ? ' cut' : ''}`}
           id={`${id}-file-${encodeURIComponent(entry.name)}`} data-name={entry.name} role="row" aria-selected={isSelected}
-          title={entry.name + ' · 拖到本机；Shift 拖动可移动到远程目录'} key={entry.name} draggable={!renaming}
-          {...(entry.kind === 'link' ? {} : dropHandlers(path, entry.kind === 'file'))}
-          onDragStart={event => { if (!isSelected) choose({ selected: [entry.name], anchor: entry.name, focused: entry.name }); startRemoteDrag(event, isSelected ? selectedPaths : [path]) }}
-          onDragEnd={endDrag}
+          title={entry.name + ' · 拖到文件夹移动，拖出窗口下载到本机'} key={entry.name} draggable={false}
+          {...dropHandlers(entry.kind === 'directory' ? path : current!, entry.kind !== 'directory')}
+          data-remote-drop-path={entry.kind === 'directory' ? path : current}
+          onPointerDown={event => {
+            cancelRenameTimer()
+            remoteDrag.begin(event, isSelected ? selectedPaths : [path], () => {
+              if (!isSelected) choose({ selected: [entry.name], anchor: entry.name, focused: entry.name })
+            })
+          }}
           onClick={event => selectRow(event, entry.name)} onDoubleClick={() => { cancelRenameTimer(); void openItem(entry, path).catch(onProblem) }}
           onContextMenu={event => { event.preventDefault(); event.stopPropagation(); void menu(entry) }}
           >

@@ -223,12 +223,7 @@ h1, h2, p { margin: 0 }
 .diagnostic-table th button { display: block; width: 100%; padding: 0 6px; text-align: center; font-weight: inherit }
 .diagnostic-section .diagnostic-table td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .endpoint-grid table { min-width: 680px }
-.endpoint-grid td:nth-child(n+4) { text-align: right }
 .diagnostic-section .route-record-table { min-width: 540px }
-.route-record-table th:nth-child(1) { width: 21% }
-.route-record-table th:nth-child(2) { width: 19% }
-.route-record-table th:nth-child(3) { width: 12% }
-.route-record-table th:nth-child(4), .route-record-table th:nth-child(5) { width: 10% }
 .routes-view .trace-grid:has(h3) + .trace-grid { margin-top: 7px }
 .routes-view .trace-grid:has(h3) td { font-size: 12px }
 .trace-view, .route-trace-results { display: flex; flex-direction: column; min-height: 0; min-width: 0 }
@@ -241,7 +236,12 @@ h1, h2, p { margin: 0 }
 .trace-hop-address button { color: var(--accent); margin-right: 9px; padding: 0 }
 .trace-hop-address button:hover { text-decoration: underline }
 .trace-hop-table :is(th, td):first-child { padding-inline: 2px; text-align: center }
-.trace-hop-number { text-align: right }
+.resizable-table :is(th, td) { text-align: center }
+.resizable-table th, .file-columns > [role=columnheader] { position: relative }
+.column-resizer { position: absolute; right: -3px; top: 0; bottom: 0; width: 7px; z-index: 2; cursor: col-resize; touch-action: none; }
+.column-resizer::after { content: ''; position: absolute; top: 15%; bottom: 15%; left: 3px; width: 1px; background: var(--line) }
+.column-resizer:hover::after, .column-resizer:focus-visible::after { background: var(--accent) }
+.column-resizer:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px }
 .trace-host-details { flex: 0 0 37%; min-height: 114px; display: flex; flex-direction: column; overflow: hidden }
 .trace-host-body { flex: 1; min-height: 0; overflow: auto; padding: 8px 12px }
 .trace-host-body dl { display: grid; gap: 3px; margin: 0; line-height: 1.35 }
@@ -252,7 +252,6 @@ h1, h2, p { margin: 0 }
 .trace-host-body dd { margin: 0; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere }
 .trace-host-body p { margin: 8px 0 0 }
 .process-grid table { min-width: 570px }
-.process-grid td:nth-child(3), .process-grid td:nth-child(4) { text-align: right }
 .diagnostic-section tbody tr:nth-child(even), .system-section tbody tr:nth-child(even), .system-summary div:nth-child(even) { background: #191919 }
 .process-view { display: flex; flex-direction: column; min-height: 0 }
 .process-grid { flex: 1; min-height: 84px }
@@ -468,6 +467,7 @@ h1, h2, p { margin: 0 }
 .file-drag-preview { position: fixed; left: -1000px; top: 0; max-width: 255px; padding: 5px 10px; overflow: hidden;
   white-space: nowrap; text-overflow: ellipsis; border: 1px solid #735141; border-radius: 5px; background: #2b231e; color: #ffe0cc }
 .file-entry.cut { opacity: .62 }
+.remote-drag-preview { pointer-events: none; z-index: 10000 }
 .remote-tree { min-width: 0; overflow: auto; background: #141414; border-right: 1px solid var(--line) }
 .tree-node { display: flex; min-width: max-content; align-items: center; gap: 1px }
 .tree-node:hover, .tree-node.current { background: #2c2420 }
@@ -475,9 +475,9 @@ h1, h2, p { margin: 0 }
 .tree-label { display: flex; align-items: center; gap: 5px; flex: 1; text-align: left; font-size: 12px; padding: 4px 6px 4px 0 }
 .tree-label svg { color: var(--accent) }
 .file-list { overflow: auto; min-height: 0; min-width: 0 }
-.file-entry, .file-columns { display: grid; grid-template-columns: minmax(115px, 1.7fr) minmax(55px, .65fr) minmax(70px, .75fr) minmax(126px, 1.25fr) minmax(88px, .9fr) minmax(92px, 1fr); align-items: center; width: 100%; min-width: 575px; text-align: left; gap: 5px; padding: 4px 7px; min-height: 26px }
+.file-entry, .file-columns { display: grid; grid-template-columns: var(--file-columns, minmax(115px, 1.7fr) minmax(55px, .65fr) minmax(70px, .75fr) minmax(126px, 1.25fr) minmax(88px, .9fr) minmax(92px, 1fr)); align-items: center; width: max(100%, var(--file-width, 575px)); min-width: 575px; text-align: left; gap: 5px; padding: 4px 7px; min-height: 26px }
 .file-columns { position: sticky; top: 0; z-index: 1; background: var(--surface); color: var(--muted); }
-.file-columns button { text-align: center; padding: 2px 0; border-radius: 0; color: inherit }
+.file-columns button { width: 100%; text-align: center; padding: 2px 0; border-radius: 0; color: inherit }
 .file-columns button:hover { color: var(--accent) }
 .quick-delete-targets { max-height: 170px; overflow: auto; padding-inline: 22px 2px; overflow-wrap: anywhere }
 .file-name { display: flex; align-items: center; gap: 7px; min-width: 0 }
@@ -493,7 +493,8 @@ h1, h2, p { margin: 0 }
 .file-entry svg { color: #c39c83 }
 .file-entry > span, .file-entry .file-name > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 .file-name > svg, .tree-label > svg, .desktop-file-name > svg, .permission-name > svg { flex-shrink: 0 }
-.file-entry > span:nth-child(2), .desktop-file-row > span:nth-child(2) { text-align: right; font-variant-numeric: tabular-nums }
+.file-entry > span:nth-child(n+2) { text-align: center; font-variant-numeric: tabular-nums }
+.desktop-file-row > span:nth-child(2) { text-align: right; font-variant-numeric: tabular-nums }
 .file-entry small { font-size: 10px; color: var(--muted); white-space: nowrap }
 .file-note { padding: 4px }
 .file-target { overflow-wrap: anywhere }

@@ -6,6 +6,7 @@ import { cleanError } from './terminal'
 import { RouteTraceResults } from './route-trace'
 import { NetworkTable } from './network-table'
 import { DiagnosticDivider } from './diagnostic-divider'
+import { ResizableTable } from './column-widths'
 
 export const diagnosticTitles = { system: '系统信息', network: '网络', processes: '进程', routes: '路由' }
 export type DiagnosticPane = keyof typeof diagnosticTitles
@@ -307,12 +308,10 @@ export function DiagnosticView({ id, kind, address, viaRelay, disconnected, proc
     {error && <p className="diagnostic-message field-error" role="alert">{error}</p>}
     {status && <p className="diagnostic-message muted" role="status">{status}</p>}
     {filtered && <div className="diagnostic-section process-grid">
-      <table className="diagnostic-table" aria-label="进程列表">
-        <colgroup><col style={{ width: 90 }} /><col style={{ width: 70 }} /><col style={{ width: 70 }} /><col style={{ width: 80 }} /><col /><col /></colgroup>
-        <thead><tr>{processColumns.map(([field, label]) => <th key={field} scope="col"
-        aria-sort={sort.field === field ? sort.descending ? 'descending' : 'ascending' : 'none'}>
-        <button onClick={() => setSort({ field, descending: field === sort.field ? !sort.descending : field === 'cpu' || field === 'memoryKiB' })}>
-          {label}{sort.field === field && <span aria-hidden="true">{sort.descending ? ' ↓' : ' ↑'}</span>}</button></th>)}</tr></thead>
+      <ResizableTable columnKey="processes" label="进程列表" labels={processColumns.map(([, label]) => label)} defaults={[90, 70, 70, 80]}
+        sorts={processColumns.map(([field]) => sort.field === field ? sort.descending ? 'descending' : 'ascending' : 'none')}
+        headers={processColumns.map(([field, label]) => <button key={field} onClick={() => setSort({ field, descending: field === sort.field ? !sort.descending : field === 'cpu' || field === 'memoryKiB' })}>
+          {label}{sort.field === field && <span aria-hidden="true">{sort.descending ? ' ↓' : ' ↑'}</span>}</button>)}>
       <tbody>{filtered.map(process => <tr key={processId(process)} tabIndex={0} aria-selected={selectedRow === processId(process)} onClick={() => openDetail(process)}
         onContextMenu={event => { event.preventDefault(); void processOptions(process) }} onKeyDown={event => {
           if (event.key === 'Enter') openDetail(process)
@@ -321,17 +320,17 @@ export function DiagnosticView({ id, kind, address, viaRelay, disconnected, proc
         <td>{process.pid}</td><td>{process.user}</td><ProcessUsageCells process={process} />
         <td title={process.command ?? process.name}><strong>{process.name}</strong>{process.command && process.command !== process.name && <span className="process-args">{process.command}</span>}</td>
         <td title={process.executable}>{process.executable ?? '—'}</td>
-      </tr>)}</tbody></table>
+      </tr>)}</tbody></ResizableTable>
       {filtered.length === 0 && <p className="monitor-note">没有匹配的进程。</p>}
     </div>}
     {tracing ? <RouteTraceResults key={address} host={address} report={report} /> : report?.map(section => section.kind === 'endpoints' ?
       <NetworkTable key={section.title} section={section} onTrace={onTrace} onProblem={error => setError(cleanError(error))} /> :
       <div className="diagnostic-section trace-grid" key={section.title}>
       {route && routeMode === 'routes' && <h3>{section.title}</h3>}
-      {section.columns ? <table className="diagnostic-table route-record-table" aria-label={section.title}><thead><tr>{section.columns.map(column => <th scope="col" key={column}>{column}</th>)}</tr></thead>
+      {section.columns ? <ResizableTable columnKey={'routes:' + section.columns.join(',')} className="route-record-table" label={section.title} labels={section.columns} defaults={['21%', '19%', '12%', '10%', '10%']}>
         <tbody>{section.rows?.map((row, i) => <tr key={i}>{row.map((cell, j) => <td key={j}>{cell}</td>)}</tr>)}
           {!section.rows?.length && <tr><td colSpan={section.columns.length}>{section.text ?? '暂无路由记录。'}</td></tr>}</tbody>
-      </table> : <p className="diagnostic-message muted">{section.text}</p>}
+      </ResizableTable> : <p className="diagnostic-message muted">{section.text}</p>}
     </div>)}
     {detail && <>
       <DiagnosticDivider direction="horizontal" label="调整进程详情高度" value={detailHeight} onChange={setDetailHeight} />
