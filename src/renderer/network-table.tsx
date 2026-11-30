@@ -66,7 +66,6 @@ export function NetworkTable({ section, disconnected, stale, onTrace, onProblem 
   }
 
   return <section className="network-panel" aria-label="网络连接监控"><div className="diagnostic-section endpoint-grid">
-    {!!rows.length && section.text && <p className="diagnostic-message muted" role="status">{section.text}</p>}
     <ResizableTable columnKey="network" label={section.title} labels={columns}
       defaults={[15, 19, 16, 10, 9, 10, 10.5, 10.5].map(width => `${width}%`)}
       sorts={columns.map((_, column) => sort.column === column ? sort.descending ? 'descending' : 'ascending' : 'none')}

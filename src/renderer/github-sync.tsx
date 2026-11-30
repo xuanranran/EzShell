@@ -7,6 +7,12 @@ import { cleanError } from './error-message'
 
 const api = () => window.workbench
 const preferences = () => Object.fromEntries(Object.keys(localStorage).filter(isSyncPreference).sort().map(key => [key, localStorage.getItem(key)!]))
+
+function GitHubAccountIcon({ login, url }: { login?: string; url?: string }) {
+  const [failed, setFailed] = useState<string>()
+  return <span className="github-account-avatar">{login && url && failed !== url ?
+    <img src={url} width={36} height={36} alt={`${login} 的 GitHub 头像`} crossOrigin="anonymous" referrerPolicy="no-referrer" onError={() => setFailed(url)} /> : <Github size={24} />}</span>
+}
 export function useGitHubSyncPreferences(apply: () => void) {
   const latest = useRef(apply); latest.current = apply
   useEffect(() => {
@@ -35,6 +41,8 @@ export function GitHubSyncDialog({ onClose, embedded = false }: { onClose(): voi
   const [password, setPassword] = useState(''), [confirm, setConfirm] = useState(''), [remember, setRemember] = useState(true)
   const [clientId, setClientId] = useState(''), [slug, setSlug] = useState('')
   const [prepareRepository, setPrepareRepository] = useState(true)
+  const [tokenForm, setTokenForm] = useState(false), [token, setToken] = useState('')
+  useEffect(() => { if (view?.login) { setToken(''); setTokenForm(false) } }, [view?.login])
   const [confirmUpload, setConfirmUpload] = useState(false), [confirmDownload, setConfirmDownload] = useState(false)
   useEffect(() => { setConfirmUpload(false); setConfirmDownload(false) }, [view?.login, view?.unlocked, view?.lastSync])
   useEffect(() => {
@@ -55,15 +63,36 @@ export function GitHubSyncDialog({ onClose, embedded = false }: { onClose(): voi
   const syncing = busy || view?.phase === 'syncing'
   const content = <>
     <p className="muted github-sync-intro">设备、凭据、账号登入与历史记录，在 Windows 和 Mac 之间同步。</p>
-    <div className="github-sync-status"><Github size={24} /><div><strong>{view?.login ? view.login : 'GitHub 账号'}</strong>
+    <div className="github-sync-status"><GitHubAccountIcon key={view?.login ?? 'signed-out'} login={view?.login} url={view?.avatarUrl} /><div><strong>{view?.login ? view.login : 'GitHub 账号'}</strong>
       <p className="muted github-sync-account-meta"><span>{view?.login ? view.unlocked ? '保险库已解锁' : '保险库已锁定' : '数据加密后保存在你自己的私有仓库中。'}</span>
+        {view?.login && view.authMethod && <span>{view.authMethod === 'token' ? '令牌登入' : '一键登入'}</span>}
         {view?.login && <span className="github-sync-last">上次成功同步：{view.lastSync
           ? <time dateTime={new Date(view.lastSync).toISOString()}>{new Date(view.lastSync).toLocaleString()}</time> : '尚未同步'}</span>}</p></div>
       {view?.login ? <button className="muted-button" disabled={syncing} onClick={() => void run(() => api().githubSyncDisconnect())}>退出同步</button>
-        : view && !authorizing && <button className="primary-button github-sign-in" disabled={busy || !view.configured}
-          onClick={() => void run(() => api().githubSyncLogin(prepareRepository))}>登入</button>}</div>
+        : view && !authorizing && <div className="github-login-actions" role="group" aria-label="GitHub 登录方式">
+          <button className="primary-button github-sign-in" disabled={busy || !view.configured} onClick={() => {
+            setToken(''); setTokenForm(false); void run(() => api().githubSyncLogin(prepareRepository))
+          }}>一键登入</button>
+          <button className="muted-button" aria-expanded={tokenForm} disabled={busy} onClick={() => { setTokenForm(value => !value); setToken(''); setError('') }}>令牌登入</button>
+        </div>}</div>
     {!view && !error && <p role="status">正在读取同步状态…</p>}
-    {view && !view.configured && <p className="field-error">GitHub 一键登录尚未配置，请先由应用维护者完成专用应用注册。</p>}
+    {view && !view.configured && !view.login && !tokenForm && <p className="muted">一键登入暂未配置，仍可使用令牌登入。</p>}
+    {view && !view.login && !authorizing && tokenForm && <form className="github-token-login" aria-label="GitHub 令牌登录" onSubmit={event => {
+      event.preventDefault()
+      const value = token.trim(); setToken('')
+      void run(() => api().githubSyncTokenLogin(value, prepareRepository))
+    }}>
+      <label>个人访问令牌<input type="password" aria-label="GitHub 个人访问令牌" aria-describedby="github-token-help" autoFocus autoComplete="off" spellCheck={false}
+        value={token} onChange={event => setToken(event.target.value)} maxLength={8192} required disabled={busy} placeholder="粘贴 GitHub Token，自动识别账号" /></label>
+      <p className="muted" id="github-token-help">建议使用细粒度令牌，仅授权 ezshell-private-sync 私有仓库，Contents 选择读写。令牌加密保存在本机，不上传到同步仓库。</p>
+      <div className="github-token-actions"><button className="text-button" type="button" disabled={busy} onClick={() => void run(() => api().githubSyncOpen('tokens'))}>一键创建令牌</button>
+        <button className="text-button" type="button" disabled={busy} onClick={() => void run(() => api().githubSyncOpen('create'))}>创建私有仓库</button>
+        <button className="muted-button" type="button" onClick={() => {
+          setToken(''); setTokenForm(false)
+          if (busy) void api().githubSyncCancelLogin().then(setView).catch(error => setError(cleanError(error)))
+        }}>取消</button>
+        <button className="primary-button" type="submit" disabled={busy || !token.trim()}>{busy ? '验证中…' : '使用令牌登入'}</button></div>
+    </form>}
     {view && !view.login && !authorizing && <section className="github-sync-preparation">
       <label className="checkbox-label"><input type="checkbox" checked={prepareRepository} disabled={busy}
         onChange={event => setPrepareRepository(event.target.checked)} />登入后准备私有仓库</label>
@@ -75,11 +104,13 @@ export function GitHubSyncDialog({ onClose, embedded = false }: { onClose(): voi
         <button className="primary-button" onClick={() => void run(async () => { await api().writeTerminalClipboard(view.device!.code); await api().githubSyncOpen('device') })}>复制验证码并打开 GitHub</button></div>
       <p className="muted" role="status">正在等待 GitHub 授权，完成后会自动返回同步设置。</p>
     </section>}
-    {view?.phase === 'setup' && <section className="github-sync-setup"><p>已尝试自动创建专用私有仓库。请将 EzShell 应用安装并授权到 ezshell-private-sync，然后重试同步；若仓库尚不存在，可先手动创建。</p>
+    {view?.phase === 'setup' && <section className="github-sync-setup"><p>{view.authMethod === 'token'
+      ? '请确认 ezshell-private-sync 是本人拥有的私有仓库，并给令牌授权该仓库的 Contents 读写权限。令牌登入无需安装 GitHub 应用。'
+      : '已尝试自动创建专用私有仓库。请将 EzShell 应用安装并授权到 ezshell-private-sync，然后重试同步；若仓库尚不存在，可先手动创建。'}</p>
       <div className="dialog-actions"><button className="muted-button" onClick={() => void run(() => api().githubSyncOpen('create'))}>创建私有仓库</button>
         <button className="muted-button" disabled={busy} onClick={() => void run(() => api().githubSyncPrepare())}>重新检查</button>
-        <button className="primary-button" onClick={() => void run(() => api().githubSyncOpen('install'))}>安装 GitHub 应用</button></div>
-      <p className="muted">完成 GitHub 安装确认后，返回 EzShell 会自动重新检查。</p></section>}
+        <button className="primary-button" onClick={() => void run(() => api().githubSyncOpen(view.authMethod === 'token' ? 'tokenSettings' : 'install'))}>{view.authMethod === 'token' ? '管理令牌' : '安装 GitHub 应用'}</button></div>
+      <p className="muted">{view.authMethod === 'token' ? '完成权限设置后，返回 EzShell 重新检查。' : '完成 GitHub 安装确认后，返回 EzShell 会自动重新检查。'}</p></section>}
     {view?.login && !view.unlocked && view.phase !== 'setup' && <form className="github-unlock" onSubmit={event => {
       event.preventDefault()
       if (!view.lastSync && password !== confirm) { setError('两次输入的同步密码不一致。'); return }
@@ -128,7 +159,7 @@ export function GitHubSyncDialog({ onClose, embedded = false }: { onClose(): voi
       {view.unlocked && <button className="text-button" disabled={syncing} onClick={() => void run(() => api().githubSyncLock())}><LockKeyhole size={14} />锁定保险库</button>}
     </div>}
     {(error || view?.error) && <p className="field-error" role="alert">{error || view?.error}</p>}
-    {view && !view.login && !authorizing && <details className="github-application-settings"><summary>专用 GitHub 应用配置</summary>
+    {view && !view.login && !authorizing && !tokenForm && <details className="github-application-settings"><summary>专用 GitHub 应用配置</summary>
       <p className="muted">仅填写应用的公开 Client ID 和应用标识，不填写 Client Secret、应用私钥或个人 Token。</p>
       <form onSubmit={event => { event.preventDefault(); void run(() => api().githubSyncConfigure(clientId.trim(), slug.trim())) }}>
         <label>Client ID<input aria-label="GitHub App Client ID" value={clientId} onChange={event => setClientId(event.target.value)} required /></label>

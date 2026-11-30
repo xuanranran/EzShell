@@ -143,6 +143,7 @@ export interface DesktopApi {
   githubSyncView(): Promise<GitHubSyncView>
   githubSyncConfigure(clientId: string, slug: string): Promise<GitHubSyncView>
   githubSyncLogin(prepare?: boolean): Promise<GitHubSyncView>
+  githubSyncTokenLogin(token: string, prepare?: boolean): Promise<GitHubSyncView>
   githubSyncPrepare(): Promise<GitHubSyncView>
   githubSyncCancelLogin(): Promise<GitHubSyncView>
   githubSyncUnlock(password: string, remember: boolean): Promise<GitHubSyncView>
@@ -151,7 +152,7 @@ export interface DesktopApi {
   githubSyncAutomatic(enabled: boolean): Promise<GitHubSyncView>
   githubSyncLock(): Promise<GitHubSyncView>
   githubSyncDisconnect(): Promise<GitHubSyncView>
-  githubSyncOpen(target: 'repository' | 'install' | 'create' | 'device' | 'register' | 'backups'): Promise<void>
+  githubSyncOpen(target: 'repository' | 'install' | 'create' | 'device' | 'register' | 'backups' | 'tokens' | 'tokenSettings'): Promise<void>
   githubSyncPreferences(value: SyncPreferences): Promise<void>
   onGitHubSync(listener: (view: GitHubSyncView) => void): () => void
   onGitHubSyncApplied(listener: (preferences: SyncPreferences) => void): () => void

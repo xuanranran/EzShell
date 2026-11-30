@@ -15,8 +15,9 @@ export class GitHubSyncSetupError extends Error {}
 export type GitHubUser = { id: number; login: string }
 export type GitHubDeviceCode = { device_code: string; user_code: string; verification_uri: string; expires_in: number; interval: number }
 const tokenSchema = z.string().min(1).max(8192).regex(/^[!-~]+$/)
+export const githubPersonalToken = z.string().trim().pipe(tokenSchema)
 export const githubAuthSchema = z.object({ token: tokenSchema, expires: z.number().optional(),
-  refreshToken: tokenSchema.optional(), refreshExpires: z.number().optional() })
+  refreshToken: tokenSchema.optional(), refreshExpires: z.number().optional(), method: z.enum(['device', 'token']).optional() })
 export type GitHubAuth = z.infer<typeof githubAuthSchema>
 const userSchema = z.object({ id: z.number().int().positive(), login: z.string().regex(/^[a-z\d](?:[a-z\d-]{0,38})$/i) })
 const repoSchema = z.object({ private: z.boolean(), name: z.literal(repositoryName), owner: userSchema, default_branch: z.string().min(1).max(255), archived: z.boolean().optional() })
@@ -144,7 +145,7 @@ export async function finishGitHubDeviceLogin(clientId: string, device: GitHubDe
 
 function parseGitHubAuth(result: Record<string, unknown>): GitHubAuth {
   const lifetime = (value: unknown) => value == null ? undefined : Date.now() + z.number().int().positive().max(315360000).parse(value) * 1000
-  return { token: tokenSchema.parse(result.access_token), expires: lifetime(result.expires_in),
+  return { method: 'device', token: tokenSchema.parse(result.access_token), expires: lifetime(result.expires_in),
     refreshToken: result.refresh_token == null ? undefined : tokenSchema.parse(result.refresh_token),
     refreshExpires: lifetime(result.refresh_token_expires_in) }
 }

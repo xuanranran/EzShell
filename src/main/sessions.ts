@@ -4,6 +4,7 @@ import { opendir, readFile, rename, rm, stat } from 'node:fs/promises'
 import { createServer, type Server, type Socket } from 'node:net'
 import path from 'node:path'
 import { homedir } from 'node:os'
+import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { Client, type ClientChannel, type ConnectConfig, type FileEntryWithStats, type SFTPWrapper } from 'ssh2'
 import { spawn, type IPty } from 'node-pty'
@@ -32,7 +33,6 @@ type Session = {
   networkSampling?: NetworkSamplingState; networkReport?: ReturnType<typeof diagnosticReport>
   cloud?: CloudSshSource
   clients: Client[]; forwarders: Map<string, ActiveForward>; sftp?: Promise<SFTPWrapper>
-  dragMetadata?: Map<string, DragFile>
 }
 type TrustRequest = { host: Host; fingerprint: string; previous: string[]; algorithm?: string; cloud: boolean; signal: AbortSignal }
 export type CloudSshSource = { host: Host; secret: Secret; privateKey?: string; fingerprints: string[]; accountId?: string }
@@ -55,7 +55,6 @@ export class Sessions {
 
   private movedFile(id: string, changes: RemotePathChange[]) {
     for (const change of changes) this.fileEdits.relocate(id, change)
-    this.running.get(id)?.dragMetadata?.clear()
     for (const notify of [...this.fileMoveListeners].map(listener => () => listener(id)).concat(() => this.publish({ id, kind: 'filesMoved', changes }))) {
       try { notify() } catch { /* A closed UI must not turn a completed rename into a failed file operation. */ }
     }
@@ -331,16 +330,6 @@ export class Sessions {
     const sftp = await this.sftp(id)
     const directory = await sftpCall<string>(done => sftp.realpath(requested || '.', done))
     const list = await listDirectory(sftp, directory)
-    const metadata = this.ssh(id).session.dragMetadata ??= new Map<string, DragFile>()
-    // Reuse metadata already shown in the file list so drag startup needs no RTT.
-    for (const file of list) {
-      if ((!file.attrs.isFile() && !file.attrs.isDirectory()) || /[\/\0]/.test(file.filename)) continue
-      const remote = path.posix.join(directory, file.filename)
-      metadata.delete(remote)
-      metadata.set(remote, { remote, name: downloadName(remote), size: file.attrs.isDirectory() ? 0 : file.attrs.size,
-        modified: file.attrs.mtime, ...(file.attrs.isDirectory() && { directory: true }) })
-      if (metadata.size > 5000) metadata.delete(metadata.keys().next().value!)
-    }
     const entries = list.filter(file => file.filename !== '.' && file.filename !== '..' && !file.filename.includes('/'))
       .map(file => {
         const names = /^[bcdlps-][rwxstST-]{9}\+?\s+\d+\s+(\S+)\s+(\S+)/.exec(file.longname)
@@ -626,10 +615,9 @@ export class Sessions {
   async describeDragFiles(id: string, paths: string[]): Promise<DragFile[]> {
     if (!paths.length || paths.length > 50) throw new Error('一次最多可拖出 50 个文件或文件夹。')
     const sftp = await this.sftp(id)
-    const { session } = this.ssh(id)
     const files = await Promise.all([...new Set(paths)].map(async remote => {
-      const cached = session.dragMetadata?.get(remote)
-      if (cached && Number.isSafeInteger(cached.size) && cached.size >= 0) return cached
+      // File-list metadata may predate a log write, rotation or replacement.
+      // Refresh at gesture time so a formerly empty file is not exported as empty.
       let info = await remoteStat(sftp, remote)
       const followLink = info?.isSymbolicLink()
       if (followLink) info = await sftpCall<import('ssh2').Stats>(done => sftp.stat(remote, done))
@@ -692,11 +680,17 @@ export class Sessions {
       active.throwIfAborted()
       const sftp = await this.sftp(id)
       const info = file.followLink ? await sftpCall<import('ssh2').Stats>(done => sftp.stat(file.remote, done)) : await remoteStat(sftp, file.remote)
-      if (!info?.isFile() || info.size !== file.size || info.mtime !== file.modified) throw new Error('远程文件已变化，请重新拖动。')
+      if (!info?.isFile() || !Number.isSafeInteger(info.size) || info.size < file.size ||
+          info.mtime < file.modified || (info.size === file.size && info.mtime !== file.modified)) {
+        throw new Error('远程文件已截断或发生变更，请重新拖动。')
+      }
       active.throwIfAborted()
+      // Logs can append between directory enumeration and the accepted drop.
+      // Keep the advertised byte boundary, rather than failing the entire folder
+      // or following a growing file forever. Same-size rewrites still fail above.
       // Finder/Explorer can close HTTP as soon as Content-Length is satisfied.
       // Bound SFTP reads so EOF does not need another remote round trip.
-      const source = sftp.createReadStream(file.remote, { start, ...(file.size > start ? { end: file.size - 1 } : {}) })
+      const source = file.size === start ? Readable.from([]) : sftp.createReadStream(file.remote, { start, end: file.size - 1 })
       let last = 0
       source.on('data', (chunk: Buffer) => {
         transfer.bytes += chunk.length

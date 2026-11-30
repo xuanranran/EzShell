@@ -204,21 +204,20 @@ h1, h2, p { margin: 0 }
 .diagnostic-section td { font-family: var(--mono) }
 .diagnostic-target { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: 12px }
 .diagnostic-target small { color: var(--muted) }
-.connection-status { flex-shrink: 0; padding: 8px 10px; border-bottom: 1px solid var(--line); background: var(--sidebar); font-size: 12px }
-.connection-status-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--muted) }
+.connection-status { display: flex; align-items: center; gap: 16px; flex-shrink: 0; padding: 7px 10px; border-bottom: 1px solid var(--line); background: var(--sidebar); font-size: 12px; min-width: 0; overflow-x: auto; white-space: nowrap }
+.connection-status-heading { display: flex; align-items: center; flex-shrink: 0; gap: 10px; color: var(--muted) }
 .connection-status-heading strong { font-size: 11px; font-weight: 500 }
 .connection-ready { color: var(--accent) }
-.connection-path { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; list-style: none; margin: 6px 0; padding: 0 }
-.connection-path li { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; overflow-wrap: anywhere }
+.connection-path { display: flex; align-items: center; flex-shrink: 0; gap: 8px; list-style: none; margin: 0; padding: 0 }
+.connection-path li { display: flex; align-items: center; gap: 5px; min-width: 0 }
 .connection-path li + li::before { content: '→'; color: var(--quiet); margin-right: 3px }
 .connection-hop-kind { font-size: 10px; color: var(--accent) }
 .connection-hop-name { max-width: min(240px, 65vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .connection-hop-address { color: var(--muted); font-size: 11px }
-.connection-timings { display: flex; flex-wrap: wrap; gap: 6px 24px; margin-top: 6px }
-.connection-timings > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 7px; min-width: 0 }
+.connection-timings { display: flex; flex-shrink: 0; gap: 18px; margin-left: auto }
+.connection-timings > div { display: flex; align-items: baseline; gap: 7px; min-width: 0 }
 .connection-timings strong { font-weight: 500; color: var(--text) }
-.connection-timings small, .connection-explanation, .direct-trace-notice > p:last-child { color: var(--muted); font-size: 11px }
-.connection-explanation { margin-top: 5px }
+.direct-trace-notice > p:last-child { color: var(--muted); font-size: 11px }
 .direct-trace-notice { min-width: 0; flex: 1 1 300px }
 .direct-trace-notice .diagnostic-target { margin: 0 0 3px }
 .direct-trace-notice .diagnostic-target > strong { font-weight: 500; color: var(--accent) }
@@ -538,6 +537,18 @@ h1, h2, p { margin: 0 }
 .github-sync-status > div { flex: 1; min-width: 0 }
 .github-sync-status strong { overflow-wrap: anywhere }
 .github-sync-status > div > p { margin: 5px 0 0; line-height: 1.5 }
+.github-account-avatar { display: inline-flex; width: 36px; height: 36px; flex: 0 0 36px; align-items: center; justify-content: center }
+.github-account-avatar img { display: block; border-radius: 50%; object-fit: cover; background: var(--surface) }
+.github-sync-status > .github-login-actions { flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 7px }
+.github-token-login { margin: 0 0 14px; padding: 13px; border: 1px solid var(--line); border-radius: 6px; background: var(--sidebar) }
+.github-token-login > label { font-size: 12px }
+.github-token-login > p { font-size: 11px; line-height: 1.6 }
+.github-token-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 8px; margin-top: 10px }
+.github-token-actions > .text-button { margin-right: auto; color: var(--muted); font-size: 11px }
+@media (max-width: 550px) {
+  .github-sync-status:has(.github-login-actions) { flex-wrap: wrap }
+  .github-sync-status > .github-login-actions { flex-basis: 100% }
+}
 .github-sync-account-meta { display: flex; align-items: baseline; gap: 4px 14px; flex-wrap: wrap }
 .github-sync-dialog .github-sign-in { min-width: 70px }
 .github-device-code, .github-sync-setup, .github-conflicts { padding: 12px; margin-block: 12px; background: var(--sidebar); border: 1px solid var(--line); border-radius: 6px }

@@ -3,6 +3,7 @@ export type GitHubSyncView = {
   configured: boolean; clientId: string; appSlug: string
   phase: 'signedOut' | 'authorizing' | 'locked' | 'ready' | 'syncing' | 'conflict' | 'setup' | 'error'
   login?: string; repository?: string; repositoryUrl?: string; lastSync?: number; automatic: boolean; automaticPaused?: boolean; unlocked: boolean
+  authMethod?: 'device' | 'token'; avatarUrl?: string
   device?: { code: string; url: string; expires: number }; error?: string; conflicts?: GitHubSyncConflict[]
 }
 export type GitHubSyncResolution = 'local' | 'remote'

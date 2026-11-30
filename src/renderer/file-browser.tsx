@@ -694,7 +694,7 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
           const isSelected = selectedNames.has(entry.name)
           return <div className={`file-entry${isSelected ? ' selected' : ''}${focused === entry.name ? ' focused' : ''}${path === dropTarget ? ' drag-target' : ''}${cutPaths.has(path) ? ' cut' : ''}`}
           id={`${id}-file-${encodeURIComponent(entry.name)}`} data-name={entry.name} role="row" aria-selected={isSelected}
-          title={entry.name + ' · 拖到文件夹移动，拖出窗口下载到本机'} key={entry.name} draggable={false}
+          title={entry.name} key={entry.name} draggable={false}
           {...dropHandlers(entry.kind === 'directory' ? path : current!, entry.kind !== 'directory')}
           data-remote-drop-path={entry.kind === 'directory' ? path : current}
           onPointerDown={event => {
@@ -708,7 +708,7 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
           >
           <span className="file-name" role="gridcell"><SystemFileIcon name={entry.name} kind={entry.kind} />
             {renaming?.path === path && !renaming.tree ? renameInput() : <span>{entry.name}</span>}</span>
-          <span role="gridcell">{entry.kind === 'file' ? bytes(entry.size) : '—'}</span><span role="gridcell" title={fileTypeName(entry, typeLabels)}>{fileTypeName(entry, typeLabels)}</span>
+          <span role="gridcell">{entry.kind === 'file' ? bytes(entry.size) : '—'}</span><span role="gridcell">{fileTypeName(entry, typeLabels)}</span>
           <span role="gridcell">{entry.modified > 0 ? new Date(entry.modified).toLocaleString('zh-CN', { hour12: false }) : '—'}</span>
           <span role="gridcell" className="mono">{permissions(entry)}</span><span role="gridcell">{owner(entry)}</span>
         </div>})}

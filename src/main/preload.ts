@@ -6,6 +6,7 @@ const api: DesktopApi = {
   githubSyncView: () => invoke('githubSyncView'),
   githubSyncConfigure: (...args) => invoke('githubSyncConfigure', ...args),
   githubSyncLogin: prepare => invoke('githubSyncLogin', prepare),
+  githubSyncTokenLogin: (...args) => invoke('githubSyncTokenLogin', ...args),
   githubSyncPrepare: () => invoke('githubSyncPrepare'),
   githubSyncCancelLogin: () => invoke('githubSyncCancelLogin'),
   githubSyncUnlock: (...args) => invoke('githubSyncUnlock', ...args),

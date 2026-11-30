@@ -23,6 +23,7 @@ import { appUpdateTarget, checkAppUpdate, createAppUpdateNotesReader, releasesPa
 import { prepareNativeFileDrag, startNativeFileDrag } from './native-file-drag'
 import { clearWindowsUpdate, downloadWindowsUpdate, launchWindowsUpdate } from './windows-updates'
 import { GitHubSync, githubAppSlug, githubClientId } from './github-sync'
+import { githubPersonalToken } from './github-sync-api'
 import { syncPreferencesSchema } from './sync-snapshot'
 import { canonical } from './sync-vault'
 
@@ -241,6 +242,7 @@ async function start() {
   handle('githubSyncConfigure', z.tuple([githubClientId, githubAppSlug]), (...args) => github.configure(...args))
   mainWindow.on('focus', () => github.resumeSetup())
   handle('githubSyncLogin', z.tuple([z.boolean().optional()]), prepare => github.login(prepare))
+  handle('githubSyncTokenLogin', z.tuple([githubPersonalToken, z.boolean().optional()]), (...args) => github.tokenLogin(...args))
   handle('githubSyncPrepare', empty, () => github.prepare())
   handle('githubSyncCancelLogin', empty, () => github.cancelLogin())
   handle('githubSyncUnlock', z.tuple([z.string().min(12).max(1024), z.boolean()]), (...args) => github.unlock(...args))
@@ -249,7 +251,7 @@ async function start() {
   handle('githubSyncAutomatic', z.tuple([z.boolean()]), enabled => github.automatic(enabled))
   handle('githubSyncLock', empty, () => github.lock())
   handle('githubSyncDisconnect', empty, () => github.disconnect())
-  handle('githubSyncOpen', z.tuple([z.enum(['repository', 'install', 'create', 'device', 'register', 'backups'])]), async target => {
+  handle('githubSyncOpen', z.tuple([z.enum(['repository', 'install', 'create', 'device', 'register', 'backups', 'tokens', 'tokenSettings'])]), async target => {
     if (target !== 'backups') return github.open(target)
     await mkdir(store.syncBackupDirectory, { recursive: true, mode: 0o700 })
     if (await shell.openPath(store.syncBackupDirectory)) throw new Error('无法打开本机备份目录。')

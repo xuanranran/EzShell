@@ -4,7 +4,7 @@ import path from 'node:path'
 import { z } from 'zod'
 import { githubSyncApp } from '../shared/github-app'
 import type { GitHubSyncResolution, GitHubSyncView, SyncPreferences } from '../shared/github-sync'
-import { beginGitHubDeviceLogin, finishGitHubDeviceLogin, refreshGitHubDeviceAuth, githubAuthSchema, GitHubSyncApi, GitHubSyncHttpError, GitHubSyncSetupError, repositoryName, type GitHubAuth, type GitHubUser } from './github-sync-api'
+import { beginGitHubDeviceLogin, finishGitHubDeviceLogin, refreshGitHubDeviceAuth, githubAuthSchema, githubPersonalToken, GitHubSyncApi, GitHubSyncHttpError, GitHubSyncSetupError, repositoryName, type GitHubAuth, type GitHubUser } from './github-sync-api'
 import { canonical, captureSyncChanges, deriveSyncKey, emptySyncDocument, mergeSyncDocuments, newSyncSalt, openSyncDocument,
   hasMassDeletion, parseSyncDocument, replaceSyncDocument, sealSyncDocument, syncClockIncludes, syncValues, type SyncDocument } from './sync-vault'
 import { SyncSnapshotAdapter, syncPreferencesSchema } from './sync-snapshot'
@@ -52,6 +52,8 @@ export class GitHubSync {
   view(): GitHubSyncView {
     const { clientId, slug } = this.config()
     return { configured: !!clientId && !!slug, clientId, appSlug: slug, phase: this.phase, login: this.saved.auth ? this.saved.user?.login : undefined,
+      authMethod: this.saved.auth ? this.saved.auth.method ?? 'device' : undefined,
+      avatarUrl: this.saved.auth && this.saved.user ? `https://avatars.githubusercontent.com/u/${this.saved.user.id}?s=80&v=4` : undefined,
       repository: this.saved.auth && this.saved.user ? repositoryName : undefined,
       repositoryUrl: this.saved.auth && this.saved.user ? `https://github.com/${this.saved.user.login}/${repositoryName}` : undefined,
       lastSync: this.saved.lastSync, automatic: this.saved.automatic, automaticPaused: this.saved.automatic && ['error', 'conflict', 'setup'].includes(this.phase),
@@ -89,6 +91,10 @@ export class GitHubSync {
     if (!auth) throw new Error('请先登录 GitHub。')
     if (this.authNeedsSave) { await this.persist(); this.authNeedsSave = false }
     if (rejectedToken && rejectedToken !== auth.token) return auth.token
+    if (auth.method === 'token') {
+      if (rejectedToken) throw new GitHubSyncHttpError(401, 'GitHub 令牌已失效或被撤销，请重新使用有效令牌登录。')
+      return auth.token
+    }
     if (!rejectedToken && (auth.expires === undefined || auth.expires > Date.now() + 60000)) return auth.token
     // Legacy non-refreshable tokens remain usable until they actually expire.
     if (!rejectedToken && !auth.refreshToken && auth.expires! > Date.now()) return auth.token
@@ -123,6 +129,7 @@ export class GitHubSync {
         this.device = undefined
         this.phase = error instanceof GitHubSyncSetupError || error instanceof GitHubSyncHttpError && error.status === 403 ? 'setup' : 'error'
         this.error = error instanceof z.ZodError ? '同步文件的格式或版本无法识别，本机配置已保留。'
+          : this.saved.auth?.method === 'token' && error instanceof GitHubSyncHttpError && error.status === 403 ? 'GitHub 令牌缺少同步仓库所需权限，请检查 ezshell-private-sync 的 Contents 读写授权。'
           : error instanceof GitHubSyncHttpError && error.status === 404 && this.saved.lastSync ? '同步仓库暂不可访问，已停止同步。请检查仓库是否被删除或授权是否被撤销。'
           : error instanceof Error ? error.message : 'GitHub 同步未完成。'
         if (error instanceof GitHubSyncHttpError && error.status === 401) {
@@ -157,12 +164,7 @@ export class GitHubSync {
         if (generation !== this.generation || signal.aborted) return
         const user = await new GitHubSyncApi(auth.token, signal, this.options.fetcher).user()
         if (generation !== this.generation || signal.aborted) return
-        if (this.saved.user && this.saved.user.id !== user.id) throw new Error('登录了另一个 GitHub 账号，请先退出同步后再切换账号。')
-        this.saved.auth = auth; this.saved.user = user; this.device = undefined; this.authorization = undefined
-        this.saved.automatic = false; this.saved.key = undefined; this.key?.fill(0); this.key = undefined
-        await this.persist()
-        if (prepareRepository) await this.prepareRepository(true)
-        else { this.phase = 'locked'; this.notify() }
+        await this.acceptLogin(auth, user, prepareRepository, signal, generation)
       }).catch(() => {})).catch(error => {
         if (generation !== this.generation || signal.aborted) return
         this.device = undefined; this.phase = 'error'; this.error = error instanceof Error ? error.message : 'GitHub 授权未完成。'; this.notify()
@@ -170,15 +172,47 @@ export class GitHubSync {
       return this.view()
     })
   }
+  tokenLogin(value: string, prepareRepository = true) {
+    return this.run(async () => {
+      if (this.saved.auth) throw new Error('请先退出当前 GitHub 同步账号，再切换登录方式。')
+      const parsed = githubPersonalToken.safeParse(value)
+      if (!parsed.success) throw new Error('请输入有效的 GitHub 个人访问令牌。')
+      this.authorization?.abort()
+      const authorization = this.authorization = new AbortController(), generation = ++this.generation
+      const signal = AbortSignal.any([authorization.signal, this.operations.signal, this.options.signal])
+      this.device = undefined; this.error = undefined
+      try {
+        const user = await new GitHubSyncApi(parsed.data, signal, this.options.fetcher).user()
+        if (generation !== this.generation || signal.aborted) return this.view()
+        await this.acceptLogin({ token: parsed.data, method: 'token' }, user, prepareRepository, signal, generation)
+        return this.view()
+      } catch (error) {
+        if (generation !== this.generation || signal.aborted) return this.view()
+        if (error instanceof GitHubSyncHttpError && error.status === 401) throw new GitHubSyncHttpError(401, 'GitHub 令牌无效、已过期或已被撤销，请检查后重试。')
+        throw error
+      } finally { if (this.authorization === authorization) this.authorization = undefined }
+    })
+  }
+  private async acceptLogin(auth: GitHubAuth, user: GitHubUser, prepareRepository: boolean, signal: AbortSignal, generation: number) {
+    if (this.saved.user && this.saved.user.id !== user.id) throw new Error('登录了另一个 GitHub 账号，请先退出同步后再切换账号。')
+    this.saved.auth = auth; this.saved.user = user; this.device = undefined
+    this.saved.automatic = false; clearTimeout(this.timer)
+    this.saved.key = undefined; this.key?.fill(0); this.key = undefined; this.authNeedsSave = false
+    await this.persist()
+    if (generation !== this.generation || signal.aborted) return
+    this.authorization = undefined
+    if (prepareRepository) await this.prepareRepository(true)
+    else { this.phase = 'locked'; this.error = undefined; this.notify() }
+  }
   cancelLogin() {
     this.generation++; this.authorization?.abort(); this.authorization = undefined; this.device = undefined
     this.phase = this.saved.auth ? this.key ? 'ready' : 'locked' : 'signedOut'; this.error = undefined; this.notify(); return this.view()
   }
   private async prepareRepository(openInstall = false) {
     if (!this.saved.user) throw new Error('请先登录 GitHub。')
-    try { await (await this.client()).ensureRepository(this.saved.user, true) }
+    try { await this.ensureRepository(await this.client(), this.saved.user, true) }
     catch (error) {
-      if (openInstall && (error instanceof GitHubSyncSetupError || error instanceof GitHubSyncHttpError && error.status === 403)) await this.open('install')
+      if (this.saved.auth?.method !== 'token' && openInstall && (error instanceof GitHubSyncSetupError || error instanceof GitHubSyncHttpError && error.status === 403)) await this.open('install')
       throw error
     }
     this.phase = this.key ? 'ready' : 'locked'; this.error = undefined; this.notify()
@@ -190,12 +224,22 @@ export class GitHubSync {
     return this.activePreparation
   }
   resumeSetup() { if (this.phase === 'setup' && this.saved.auth) void this.prepare().catch(() => {}) }
+  private async ensureRepository(api: GitHubSyncApi, user: GitHubUser, create: boolean) {
+    const token = this.saved.auth?.method === 'token'
+    try { return await api.ensureRepository(user, token ? false : create) }
+    catch (error) {
+      if (token && error instanceof GitHubSyncHttpError && [403, 404].includes(error.status)) {
+        throw new GitHubSyncSetupError('令牌尚不能访问 ezshell-private-sync。请创建本人拥有的私有仓库，并为令牌授权该仓库的 Contents 读写权限，再重新检查。')
+      }
+      throw error
+    }
+  }
   unlock(password: string, remember: boolean) {
     return this.run(async () => {
       const signal = this.signal()
       const api = await this.client(), user = await api.user()
       if (user.id !== this.saved.user?.id) throw new Error('GitHub 登录账号已变化，请重新登录。')
-      await api.ensureRepository(user, !this.saved.lastSync)
+      await this.ensureRepository(api, user, !this.saved.lastSync)
       const remote = await api.readVault(user), salt = remote?.envelope.salt ?? this.saved.salt ?? newSyncSalt()
       const key = await deriveSyncKey(password, salt)
       try { signal.throwIfAborted(); if (remote) openSyncDocument(remote.envelope, key) }
@@ -219,7 +263,7 @@ export class GitHubSync {
       if (!this.key || !this.saved.salt || !this.saved.user) throw new Error('请先登入并解锁 GitHub 同步保险库。')
       this.phase = 'syncing'; this.error = undefined; this.notify()
       const api = await this.client(), user = this.saved.user
-      await api.ensureRepository(user, direction === 'upload')
+      await this.ensureRepository(api, user, direction === 'upload')
       const remote = await api.readVault(user)
       if (direction === 'download' && !remote) throw new Error('云端尚无同步文件，本机配置已保留。')
       if (remote && remote.envelope.salt !== this.saved.salt) throw new Error('云端保险库密钥已改变，请重新解锁。')
@@ -248,7 +292,7 @@ export class GitHubSync {
     if (!this.key || !this.saved.salt || !this.saved.user) throw new Error('请先登录并解锁同步保险库。')
     this.phase = 'syncing'; this.error = undefined; this.notify()
     const api = await this.client(), user = this.saved.user
-    await api.ensureRepository(user, !this.saved.lastSync)
+    await this.ensureRepository(api, user, !this.saved.lastSync)
     for (let attempt = 0; attempt < 4; attempt++) {
       const remote = await api.readVault(user)
       if (!remote && this.saved.lastSync) throw new Error('云端同步文件已被移除，已停止同步。请检查后选择上传覆盖以重新建立，或恢复云端文件。')
@@ -315,9 +359,9 @@ export class GitHubSync {
       await this.persist(); this.notify(); return this.view()
     })
   }
-  async open(target: 'repository' | 'install' | 'create' | 'device' | 'register') {
+  async open(target: 'repository' | 'install' | 'create' | 'device' | 'register' | 'tokens' | 'tokenSettings') {
     const config = this.config()
-    const url = target === 'register' ? 'https://github.com/settings/apps' : target === 'device' ? this.device?.url : target === 'install'
+    const url = target === 'tokens' ? 'https://github.com/settings/personal-access-tokens/new' : target === 'tokenSettings' ? 'https://github.com/settings/personal-access-tokens' : target === 'register' ? 'https://github.com/settings/apps' : target === 'device' ? this.device?.url : target === 'install'
       ? config.slug && `https://github.com/apps/${githubAppSlug.parse(config.slug)}/installations/new` : target === 'create'
         ? `https://github.com/new?name=${repositoryName}&visibility=private` : this.view().repositoryUrl
     if (!url) throw new Error('请先完成 GitHub 应用配置或登录。')
