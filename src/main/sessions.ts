@@ -21,8 +21,9 @@ import type { NetworkSamplingState } from './network-endpoints'
 import { diagnosticReport, measureHost, readProcessDetails, readProcesses, traceRoute, type HostSamplingState, type ProcessSamplingState } from './diagnostics'
 import { RemoteFileEdits } from './remote-file-edits'
 import { topLevelRemotePaths, type RemotePathChange } from '../shared/remote-paths'
+import { editableTextLimit, editableTextSizeMessage } from '../shared/text-editing'
+import { decodeEditableText, encodeEditableText } from './editable-text'
 
-const maxText = 1024 * 1024
 type ActiveForward = { info: Forward; server: Server; sockets: Set<Socket> }
 type Session = {
   id: string; phase: 'opening' | 'ready' | 'closed'; stream?: ClientChannel; terminal?: IPty
@@ -391,9 +392,9 @@ export class Sessions {
     return this.fileEdits.run(id, async () => {
       const sftp = await this.sftp(id)
       const target = await this.editableTarget(sftp, remote)
-      const contents = await this.readText(sftp, target)
+      const contents = await this.readText(sftp, target, remote)
       return this.fileEdits.track(id, { path: remote, ...(target !== remote && { target }),
-        text: new TextDecoder('utf-8', { fatal: true }).decode(contents), version: checksum(contents) })
+        text: decodeEditableText(contents, remote), version: checksum(contents) })
     })
   }
 
@@ -408,34 +409,37 @@ export class Sessions {
     return this.fileEdits.run(id, async () => {
       file = this.fileEdits.resolve(id, file)
       const sftp = await this.sftp(id)
-      if (Buffer.byteLength(file.text) > maxText) throw new Error('文本编辑器仅支持 1 MB 以内的文件。')
+      const content = encodeEditableText(file.text, file.path)
       const target = await this.editableTarget(sftp, file.path)
       if (target !== (file.target ?? file.path)) throw new Error('文件或符号链接的目标已改变，请重新打开后再编辑。')
-      const previous = await this.readText(sftp, target)
+      const previous = await this.readText(sftp, target, file.path)
       if (checksum(previous) !== file.version) throw new Error('远程文件自打开后已变化。请重新打开后再编辑。')
       const meta = await sftpCall<import('ssh2').Stats>(done => sftp.lstat(target, done))
       const temp = path.posix.join(path.posix.dirname(target), '.shell-workbench-' + randomUUID())
       try {
-        await sftpVoid(done => sftp.writeFile(temp, Buffer.from(file.text), { flag: 'wx', mode: meta.mode & 0o777 }, done))
+        await sftpVoid(done => sftp.writeFile(temp, content, { flag: 'wx', mode: meta.mode & 0o777 }, done))
         if (await this.editableTarget(sftp, file.path) !== target) throw new Error('文件或符号链接的目标已改变，请重新打开后再编辑。')
         await sftpVoid(done => sftp.ext_openssh_rename(temp, target, done))
       } finally {
         await sftpVoid(done => sftp.unlink(temp, done)).catch(() => {})
       }
-      return this.fileEdits.saved(id, { ...file, version: checksum(Buffer.from(file.text)) })
+      return this.fileEdits.saved(id, { ...file, version: checksum(content) })
     })
   }
 
-  private async readText(sftp: SFTPWrapper, remote: string) {
+  private async readText(sftp: SFTPWrapper, remote: string, editablePath = remote) {
+    const limit = editableTextLimit(editablePath)
     const info = await sftpCall<import('ssh2').Stats>(done => sftp.lstat(remote, done))
-    if (!info.isFile() || !Number.isSafeInteger(info.size) || info.size < 0 || info.size > maxText) throw new Error('只能编辑 1 MB 以内的常规文本文件。')
+    if (!info.isFile()) throw new Error('只能编辑常规文本文件。')
+    if (!Number.isSafeInteger(info.size) || info.size < 0 || info.size > limit) throw new Error(editableTextSizeMessage(editablePath))
     const stream = sftp.createReadStream(remote)
     const chunks: Buffer[] = []
     let count = 0
     for await (const chunk of stream) {
       const buffer: Buffer = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
       count += buffer.length
-      if (count > maxText || buffer.includes(0)) throw new Error('文件超出文本编辑范围。')
+      if (count > limit) throw new Error(editableTextSizeMessage(editablePath))
+      if (buffer.includes(0)) throw new Error('该文件不是可编辑的纯文本，请下载后使用对应程序打开。')
       chunks.push(buffer)
     }
     return Buffer.concat(chunks)

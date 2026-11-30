@@ -4,10 +4,10 @@ import { z } from 'zod'
 import type { FileEdit } from '../shared/api'
 import { rendererSource } from './renderer-source'
 import type { Sessions } from './sessions'
+import { editableTextLimit, editableTextSizeMessage } from '../shared/text-editing'
 
 const editorPage = path.join(__dirname, '../renderer/editor.html')
 const isEditorPage = rendererSource(editorPage)
-const editorText = z.string().max(1024 * 1024)
 
 type Editor = { window: BrowserWindow; session: string; path: string; file: FileEdit; dirty: boolean; saving: boolean; confirming: boolean }
 
@@ -33,7 +33,7 @@ export class EditorWindows {
     ipcMain.handle('editor:save', async (event, text: unknown) => {
       const editor = this.authorize(event)
       if (editor.saving) return
-      const content = editorText.parse(text)
+      const content = z.string().max(editableTextLimit(editor.file.path), editableTextSizeMessage(editor.file.path)).parse(text)
       editor.saving = true
       try {
         editor.file = await connections.writeFile(editor.session, { ...editor.file, text: content })

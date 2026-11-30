@@ -182,10 +182,10 @@ h1, h2, p { margin: 0 }
 .rate-values { display: flex; align-items: center; gap: 8px; font-weight: 400; color: #ffba91 }
 .rate-values span { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap }
 .rate-values span:last-child { color: #9ccbb0 }
-.monitor-chart { height: 52px; display: grid; grid-template-columns: 43px minmax(0, 1fr); gap: 3px; margin: 2px 4px }
+.monitor-chart { height: 52px; display: grid; grid-template-columns: minmax(26px, max-content) minmax(0, 1fr); gap: 3px; margin: 2px 4px }
 .monitor-axis { display: flex; flex-direction: column; justify-content: space-between; white-space: nowrap; color: var(--muted); font-size: 10px }
 .monitor-bars { display: flex; align-items: stretch; justify-content: end; gap: 1px; border-top: 1px dotted #424242; background: repeating-linear-gradient(to top, #303030 0 1px, transparent 1px 33%) }
-.monitor-bars > span { display: flex; gap: 1px; align-items: end; width: calc(100% / 30) }
+.monitor-bars > span { display: flex; gap: 1px; align-items: end; flex: 0 0 calc((100% - 29px) / 30); min-width: 0 }
 .monitor-bars i { flex: 1; background: #c78861 }
 .monitor-bars i:nth-child(2) { background: #6c9d80 }
 .diagnostic-view { min-height: 0; overflow: auto; background: var(--sidebar) }

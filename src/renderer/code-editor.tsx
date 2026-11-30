@@ -19,6 +19,7 @@ import { FileText, Redo2, Replace, Search, Undo2 } from 'lucide-react'
 import type { EditorDocument } from '../shared/api'
 import { cleanError } from './error-message'
 import { createEditorSearch, focusSearch } from './editor-search'
+import { textHighlightLimit } from '../shared/text-editing'
 
 function syntax(path: string) {
   const name = path.toLowerCase().split('/').at(-1) ?? ''
@@ -33,8 +34,10 @@ function syntax(path: string) {
   if (extension === 'md' || extension === 'markdown') return markdown()
   if (extension === 'sql') return sql()
   if (['sh', 'bash', 'zsh', 'bashrc', 'zshrc', 'bash_profile', 'profile'].includes(extension ?? '')) return StreamLanguage.define(shell)
-  return javascript()
+  return []
 }
+
+const documentSyntax = (path: string, length: number) => length > textHighlightLimit ? [] : syntax(path)
 
 const editorTheme = EditorView.theme({
   '&': { height: '100%', color: '#ddd', backgroundColor: '#101010' },
@@ -85,7 +88,7 @@ export default function TextEditor({ file }: { file: EditorDocument }) {
     let active = true
     const update = (next: string) => {
       setRemotePath(next)
-      editor.current?.dispatch({ effects: language.current.reconfigure(syntax(next)) })
+      editor.current?.dispatch({ effects: language.current.reconfigure(documentSyntax(next, editor.current.state.doc.length)) })
     }
     const unsubscribe = window.workbenchEditor.onPathChanged(next => { received = true; update(next) })
     // Cover a move between the initial document response and this subscription.
@@ -116,7 +119,7 @@ export default function TextEditor({ file }: { file: EditorDocument }) {
     let original: EditorState['doc']
     const state = EditorState.create({ doc: file.text, extensions: [
       file.text.includes('\r\n') ? EditorState.lineSeparator.of('\r\n') : [],
-      basicSetup, editorTheme, language.current.of(syntax(file.path)), highlighting, editable.current.of([]), editorPhrases, search({ createPanel: createEditorSearch }),
+      basicSetup, editorTheme, language.current.of(documentSyntax(file.path, file.text.length)), highlighting, editable.current.of([]), editorPhrases, search({ createPanel: createEditorSearch }),
       EditorView.contentAttributes.of({ 'aria-label': '文件内容', spellcheck: 'false' }),
       Prec.highest(keymap.of([
         { key: 'Mod-f', scope: 'editor search-panel', run: view => focusSearch(view) },

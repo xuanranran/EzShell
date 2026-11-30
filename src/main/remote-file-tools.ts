@@ -6,6 +6,8 @@ import { dialog, Menu, shell, type BrowserWindow, type MenuItemConstructorOption
 import type { FileEdit, FileEntry, FileMenuAction, FileOpenPreferences, NetworkMenuAction, ProcessMenuAction, TabMenuAction, TerminalMenuAction, TransferMenuAction } from '../shared/api'
 import type { Sessions } from './sessions'
 import { writeAtomic } from './store'
+import { editableTextLimit, editableTextSizeMessage } from '../shared/text-editing'
+import { decodeEditableText } from './editable-text'
 
 export function fileMenu(window: BrowserWindow, kind?: FileEntry['kind'], tree = false, preferences: FileOpenPreferences = { mode: 'text', editor: 'builtIn' },
   selection: { count: number; exportable: boolean; paste: boolean; permissions?: boolean } = { count: kind ? 1 : 0, exportable: kind === 'file', paste: false }) {
@@ -105,7 +107,7 @@ export function transferMenu(window: BrowserWindow, state: { retry: boolean; dow
 
 type ExternalFile = { folder: string; local: string; session: string; file: FileEdit }
 const safeExtensions = new Set(['.txt', '.log', '.json', '.csv', '.md', '.png', '.jpg', '.jpeg', '.bmp', '.gif', '.webp', '.pdf'])
-const maxText = 1024 * 1024
+const maxSystemPreviewBytes = 16 * 1024 * 1024
 
 export class RemoteFileTools {
   private readonly drafts = new Map<string, ExternalFile>()
@@ -132,7 +134,7 @@ export class RemoteFileTools {
       if (!editor) return null
       if (this.drafts.size >= 16) throw new Error('请先处理已有的外部编辑文件。')
     } else {
-      await this.sessions.verifyRegularFile(id, remote, 16 * maxText)
+      await this.sessions.verifyRegularFile(id, remote, maxSystemPreviewBytes)
       if (this.views.size >= 64) throw new Error('当前会话已打开过多系统预览文件。')
     }
     const folder = await mkdtemp(path.join(this.temp, 'workbench-file-'))
@@ -167,7 +169,8 @@ export class RemoteFileTools {
     if (save) {
       const descriptor = await open(draft.local, 'r')
       try {
-        const buffer = Buffer.alloc(maxText + 1)
+        const limit = editableTextLimit(draft.file.path)
+        const buffer = Buffer.alloc(limit + 1)
         let length = 0
         while (length < buffer.length) {
           const { bytesRead } = await descriptor.read(buffer, length, buffer.length - length, null)
@@ -175,8 +178,8 @@ export class RemoteFileTools {
           length += bytesRead
         }
         const content = buffer.subarray(0, length)
-        if (length > maxText || content.includes(0)) throw new Error('外部文件超出 1 MB 文本范围。')
-        const text = new TextDecoder('utf-8', { fatal: true }).decode(content)
+        if (length > limit) throw new Error(editableTextSizeMessage(draft.file.path))
+        const text = decodeEditableText(content, draft.file.path)
         if (text !== draft.file.text) await this.sessions.writeFile(draft.session, { ...draft.file, text })
       } finally { await descriptor.close() }
     }
