@@ -62,12 +62,12 @@ export class EditorWindows {
       width: 1050, height: 760, minWidth: 620, minHeight: 400, show: false, title, backgroundColor: nativeTheme.shouldUseDarkColors?'#242424':'#ffffff',
       titleBarStyle: 'hidden',
       ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 12, y: 11 } } :
-        { titleBarOverlay: { color: nativeTheme.shouldUseDarkColors?'#161616':'#f3f4f6', symbolColor: nativeTheme.shouldUseDarkColors?'#d8d8d8':'#30343a', height: 36 } }),
+        { titleBarOverlay: { color: nativeTheme.shouldUseDarkColors?'#161616':'#f2f2f2', symbolColor: nativeTheme.shouldUseDarkColors?'#d8d8d8':'#30343a', height: 36 } }),
       webPreferences: {
         preload: path.join(__dirname, 'editor-preload.js'), sandbox: true, nodeIntegration: false, contextIsolation: true,
       },
     })
-    const updateLook=()=>{if(window.isDestroyed())return;const dark=nativeTheme.shouldUseDarkColors;window.setBackgroundColor(dark?'#242424':'#ffffff');if(process.platform!=='darwin')window.setTitleBarOverlay({color:dark?'#161616':'#f3f4f6',symbolColor:dark?'#d8d8d8':'#30343a',height:36})};
+    const updateLook=()=>{if(window.isDestroyed())return;const dark=nativeTheme.shouldUseDarkColors;window.setBackgroundColor(dark?'#242424':'#ffffff');if(process.platform!=='darwin')window.setTitleBarOverlay({color:dark?'#161616':'#f2f2f2',symbolColor:dark?'#d8d8d8':'#30343a',height:36})};
     nativeTheme.on('updated',updateLook);window.once('closed',()=>nativeTheme.off('updated',updateLook));
     const editor: Editor = { window, session, path: file.path, file, dirty: false, saving: false, confirming: false }
     const sender = window.webContents.id

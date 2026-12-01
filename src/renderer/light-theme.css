@@ -1,0 +1,96 @@
+/* FinalShell / FlatLightLaf palette: white surfaces, pale blue highlights and blue controls.
+   Aliases are assigned by purpose, rather than inverting dark color brightness. */
+:root[data-ui-theme=light] {
+ --base:#ffffff; --surface:#ffffff; --sidebar:#ffffff; --chrome:#f2f2f2;
+ --line:#c2c2c2; --text:#000000; --muted:#606060; --quiet:#737373; --accent:#2675bf;
+ --scroll-track:#f2f2f2; --scroll-thumb:#dcdcdc; --scroll-hover:#b8b8b8; --scroll-active:#999999;
+ --table-stripe:#fafafa; --row-hover:#f5faff; --row-selected:#2675bf;
+ /* Per-metric fills are pale semantic colors so black values remain legible. */
+ --monitor-cpu-fill:#90c78d; --monitor-memory-fill:#ffd1ad; --monitor-swap-fill:#c9cfee;
+ --monitor-disk-fill:#c5e3cc; --monitor-upload:#f3b581; --monitor-download:#8fbc8f;
+ --tone-000000:#ffffff;
+ --tone-00000077:#00000014; --tone-00000088:#0000001a; --tone-00000099:#00000020;
+ --tone-000000aa:#00000038; --tone-000000cc:#00000030;
+ --tone-0a0a0a:#ffffff; --tone-0b0b0b:#ffffff; --tone-101010:#ffffff;
+ --tone-111111:#ffffff; --tone-121212:#f2f2f2; --tone-131313:#f2f2f2; --tone-141414:#ffffff;
+ --tone-161616:#f2f2f2; --tone-17110e:#eef6fc; --tone-171717:#ffffff; --tone-181818:#f5faff;
+ --tone-191817:#ffffff; --tone-191919:#f5faff; --tone-1a1a1a:#ffffff; --tone-1b1b1b:#f2f2f2;
+ --tone-1d1c1b:#ffffff; --tone-1d1d1d:#f5faff; --tone-1e1e1e:#f2f2f2; --tone-201d1b:#ffffff;
+ --tone-202020:#edf6fd; --tone-212121:#ffffff; --tone-23170f:#000000; --tone-24170f:#000000;
+ --tone-242221:#f2f2f2; --tone-242424:#ffffff; --tone-252122:#ffffff;
+ --tone-252222:#ffffff; --tone-252321:#ffffff; --tone-272322:#edf6fd; --tone-28231f:#f2f2f2;
+ --tone-292929:#d2d2d2; --tone-2b231e:#ffffff; --tone-2b2420:#f2f2f2; --tone-2c2420:#edf6fd;
+ --tone-302620:#edf6fd; --tone-303030:#dedede; --tone-332820:#edf6fd; --tone-342820:#edf6fd;
+ --tone-343434:#e9e9e9; --tone-362a23:#d2e2f3; --tone-373737:#c2c2c2;
+ --tone-392c25:#d2e2f3; --tone-392d26:#d2e2f3; --tone-392d27:#d2e2f3; --tone-3b332e:#d2d2d2;
+ --tone-3c3c3c:#c2c2c2; --tone-3c4246:#d2d2d2; --tone-404040:#d2d2d2; --tone-423731:#d2d2d2;
+ --tone-424242:#c7c7c7; --tone-43352d:#d2d2d2; --tone-44403e:#c2c2c2; --tone-45403c:#c2c2c2;
+ --tone-474747:#b8b8b8; --tone-484848:#b8b8b8; --tone-4d4038:#b8b8b8; --tone-4d4d4d:#b8b8b8;
+ --tone-626262:#999999; --tone-646464:#999999; --tone-737373:#888888; --tone-858585:#737373;
+ --tone-89929b:#8c8c8c; --tone-929292:#606060; --tone-a7a7a7:#606060; --tone-a9a9a9:#606060;
+ --tone-b2b2b2:#606060; --tone-b9b9b9:#606060; --tone-bbbbbb:#606060; --tone-c0c0c0:#404040;
+ --tone-c4c4c4:#404040; --tone-c5c5c5:#404040; --tone-c6c6c6:#404040; --tone-c9c9c9:#404040;
+ --tone-dddddd:#202020; --tone-e5eaee:#ffffff; --tone-eeeeee:#000000;
+ --tone-ffffff:#000000; --tone-ffffff0a:#0000000d;
+ color-scheme:light;
+}
+:root[data-ui-theme=light] .modal { box-shadow:0 16px 70px #00000026; }
+:root[data-ui-theme=light] .accent-button { background:var(--accent); color:#ffffff; }
+:root[data-ui-theme=light] .accent-button:not(:disabled):hover { background:#1e5e99; }
+:root[data-ui-theme=light] .danger-button { background:#b33228; color:#ffffff; border-color:#a52a22; }
+:root[data-ui-theme=light] .danger-button:not(:disabled):hover { background:#95271f; }
+:root[data-ui-theme=light] :is(.profile-connect svg,.pane-empty > span,.import-link,.tree-label > svg,.trust-intro > svg) { color:var(--accent); }
+:root[data-ui-theme=light] :is(.small-dot,.session-dot.ready) { background:#3b9629; }
+:root[data-ui-theme=light] .session-dot.opening { background:#bc7618; }
+:root[data-ui-theme=light] .session-dot.error { background:#bf3c32; }
+:root[data-ui-theme=light] .monitor-system { background:#f0fbff; border-color:#c2c2c2; }
+:root[data-ui-theme=light] :is(.monitor-system:hover,.monitor-system[aria-pressed=true]) { border-color:var(--accent); }
+:root[data-ui-theme=light] .monitor-meter { background:#fcfcfc; border-color:#c7c7c7; }
+:root[data-ui-theme=light] .monitor-meter progress::-webkit-progress-value { background:var(--monitor-cpu-fill); }
+:root[data-ui-theme=light] .monitor-metrics > div:nth-child(2) progress::-webkit-progress-value { background:var(--monitor-memory-fill); }
+:root[data-ui-theme=light] .monitor-metrics > div:nth-child(3) progress::-webkit-progress-value { background:var(--monitor-swap-fill); }
+:root[data-ui-theme=light] .monitor-meter :is(span,small) { color:#000000; }
+:root[data-ui-theme=light] .monitor-block { background:#ffffff; border-color:#5a96d246; }
+:root[data-ui-theme=light] .monitor-graph { border-color:transparent; border-bottom-color:#5a96d246; }
+:root[data-ui-theme=light] .monitor-table th { background:#ffffff; color:#464646; }
+:root[data-ui-theme=light] .monitor-table tr:nth-child(even) { background:var(--table-stripe); }
+:root[data-ui-theme=light] .process-summary th button[aria-pressed=true] { background:var(--accent); color:#ffffff; }
+:root[data-ui-theme=light] .process-meter-fill { background:var(--monitor-cpu-fill); }
+:root[data-ui-theme=light] .process-meter-memory .process-meter-fill { background:var(--monitor-memory-fill); }
+:root[data-ui-theme=light] .monitor-hit:hover,
+:root[data-ui-theme=light] .monitor-hit:focus-visible,
+:root[data-ui-theme=light] .monitor-hit[aria-pressed=true] { border-color:var(--accent); background:#2675bf08; }
+:root[data-ui-theme=light] .rate-values { color:#b3392e; }
+:root[data-ui-theme=light] .rate-values span:last-child { color:#287a2b; }
+:root[data-ui-theme=light] .response-head { color:var(--accent); }
+:root[data-ui-theme=light] .monitor-axis { color:#404040; }
+:root[data-ui-theme=light] .monitor-bars { border-top-color:#c7c7c7; background:repeating-linear-gradient(to top,#dedede 0 1px,transparent 1px 33%); }
+:root[data-ui-theme=light] .monitor-bars i { background:var(--monitor-upload); }
+:root[data-ui-theme=light] .monitor-bars i:nth-child(2) { background:var(--monitor-download); }
+:root[data-ui-theme=light] :is(.diagnostic-section,.system-section) tbody tr:nth-child(even),
+:root[data-ui-theme=light] .system-summary div:nth-child(even) { background:var(--table-stripe); }
+:root[data-ui-theme=light] :is(.process-grid tbody tr:hover,.file-entry:hover,button.desktop-file-row:hover) { background:var(--row-hover); }
+:root[data-ui-theme=light] :is(.diagnostic-section tbody tr[aria-selected=true],.manager-row.selected,.manager-folder.selected,.file-entry.selected,button.desktop-file-row.selected) { background:var(--row-selected); color:#ffffff; }
+:root[data-ui-theme=light] :is(.file-entry.selected small,.manager-row.selected small,.diagnostic-section tbody tr[aria-selected=true] .process-args) { color:inherit; }
+:root[data-ui-theme=light] .diagnostic-section tbody tr[aria-selected=true] :is(button,small) { color:inherit; }
+:root[data-ui-theme=light] .diagnostic-section tbody tr[aria-selected=true] .process-meter-fill { background:#1e5e99; }
+:root[data-ui-theme=light] :is(.file-list,.remote-tree,.desktop-file-split nav) { background:#ffffff; }
+:root[data-ui-theme=light] :is(.file-columns,.desktop-file-head) { background:#ffffff; color:#464646; border-bottom:1px solid var(--line); }
+:root[data-ui-theme=light] .file-entry:nth-of-type(even),
+:root[data-ui-theme=light] button.desktop-file-row:nth-child(odd) { background:var(--table-stripe); }
+:root[data-ui-theme=light] .file-entry:hover { background:var(--row-hover); }
+:root[data-ui-theme=light] .file-entry.selected { background:var(--row-selected); }
+:root[data-ui-theme=light] .file-entry svg:not(.file-generic-icon) { color:var(--accent); }
+:root[data-ui-theme=light] .file-generic-icon { fill:#ffffff; stroke:#8c8c8c; }
+:root[data-ui-theme=light] .file-entry.selected svg:not(.file-generic-icon) { color:#ffffff; }
+:root[data-ui-theme=light] .file-split { border-color:#5a96d246; }
+:root[data-ui-theme=light] .file-split :is(.tree-node,.file-entry).drag-target { background:var(--row-hover); color:#000000; }
+:root[data-ui-theme=light] .file-drag-preview { background:#ffffff; color:#000000; border-color:var(--accent); }
+:root[data-ui-theme=light] .trust-key code { color:var(--text); }
+:root[data-ui-theme=light] .editor-find-window > header button:hover,
+:root[data-ui-theme=light] .editor-find-body button:enabled:hover { background:var(--row-hover); }
+:root[data-ui-theme=light] :is(.field-error,.delete-profile,.editor-search-error,.toast.error > svg:first-child) { color:#b33228; }
+:root[data-ui-theme=light] :is(.toast.success > svg:first-child,.composer-actions > .composer-connect[aria-pressed=true]) { color:#287a2b; }
+:root[data-ui-theme=light] :is(.editor-actions button[aria-expanded=true],.termius-switch [aria-pressed=true]) { border-color:var(--accent); }
+:root[data-ui-theme=light] .permission-bit input:checked::after { border-color:#ffffff; }
+:root[data-ui-theme=light] .permission-bit input:indeterminate { background:#deedf6; border-color:var(--accent); }
