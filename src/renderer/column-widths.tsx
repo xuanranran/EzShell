@@ -1,3 +1,4 @@
+import { t as uiText,useLocale as useUiLanguage } from './ui-preferences';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 
 const minimum = 40
@@ -16,8 +17,8 @@ export function useColumnWidths(key: string, count: number) {
     return () => { window.removeEventListener('pagehide', stop); window.removeEventListener('blur', stop) }
   }, [])
   const handle = (index: number, label: string) => <span className="column-resizer" role="separator" tabIndex={0}
-    aria-label={`调整${label || '跳数'}列宽`} aria-orientation="vertical" aria-valuemin={minimum} aria-valuemax={4000} aria-valuenow={widths?.[index]}
-    title="拖动调整列宽，双击恢复默认" onClick={event => event.stopPropagation()}
+    aria-label={uiText("调整{0}列宽",[label || '跳数'])} aria-orientation="vertical" aria-valuemin={minimum} aria-valuemax={4000} aria-valuenow={widths?.[index]}
+    title={uiText("拖动调整列宽，双击恢复默认")} onClick={event => event.stopPropagation()}
     onDoubleClick={event => { event.stopPropagation(); setWidths(undefined) }}
     onPointerDown={event => {
       if (event.button !== 0) return
@@ -65,8 +66,9 @@ export function ResizableTable({ columnKey, labels, headers = labels, defaults =
   sorts?: ('ascending' | 'descending' | 'none')[]; titles?: (string | undefined)[]
   className?: string; label: string; children: ReactNode
 }) {
+  useUiLanguage();
   const columns = useColumnWidths(columnKey, labels.length)
-  return <table className={`diagnostic-table resizable-table ${className}`} aria-label={label} style={columns.tableStyle}>
+  return <table className={`diagnostic-table resizable-table ${className}`} aria-label={uiText(label)} style={columns.tableStyle}>
     <colgroup>{labels.map((_, index) => <col key={index} style={{ width: columns.widths?.[index] ?? defaults[index] }} />)}</colgroup>
     <thead><tr>{headers.map((header, index) => <th key={index} scope="col" aria-label={labels[index] || '跳数'}
       aria-sort={sorts?.[index]} title={titles?.[index]}>{header}{columns.handle(index, labels[index])}</th>)}</tr></thead>

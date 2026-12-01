@@ -1,3 +1,4 @@
+import { t as uiText,useLocale as useUiLanguage } from './ui-preferences';
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { ChevronDown, ChevronRight, Cloud, Folder, FolderInput, FolderOpen, FolderPlus, Monitor, Pencil, Plus, Search, Server, SquareMinus, SquarePlus } from 'lucide-react'
 import type { Host, ImportResult, ImportSource, LibraryChange, LibraryItem, LibraryView, TermiusHost, TermiusView } from '../shared/api'
@@ -53,6 +54,7 @@ export function ConnectionManager({ hosts, termius, sources, clip, pasting, onCl
   onTermiusTransfer(transfer: TermiusTransfer, clipboard?: ConnectionClipboard): void
   onVault(): void; onEdit(host: Host): void; onTrace(host: string): void; onChanged(): Promise<unknown>
 }) {
+  useUiLanguage();
   const [query, setQuery] = useState('')
   const [scope, setScope] = useState<'all' | Source>('all')
   const [collapsed, setCollapsed] = useState(() => new Set<string>())
@@ -215,9 +217,9 @@ export function ConnectionManager({ hosts, termius, sources, clip, pasting, onCl
       toggle(key)
     }} onKeyDown={event => { if (contextShortcut(event)) openMenu(event, target) }}>
       {expanded(key) ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-      {expanded(key) ? <FolderOpen size={16} /> : <Folder size={16} />}<strong>{label}</strong>
+      {expanded(key) ? <FolderOpen size={16} /> : <Folder size={16} />}<strong>{uiText(label)}</strong>
     </button>
-    {action && <button className="text-button manager-vault" type="button" onClick={action}><Cloud size={14} /> 打开 Vault</button>}
+    {action && <button className="text-button manager-vault" type="button" onClick={action}><Cloud size={14} />{uiText("打开 Vault")}</button>}
   </div>
 
   function selectTermius(id: string, event?: MouseEvent) {
@@ -273,7 +275,7 @@ export function ConnectionManager({ hosts, termius, sources, clip, pasting, onCl
       {node.hosts.map(host => connectionRow(host, 'local', depth + 1, () => onLocal(host, !closeOnConnect), () => onEdit(host)))}
       {[...node.folders.values()].sort((a, b) => (sortKey === 'name' && descending ? -1 : 1) *
         a.label.localeCompare(b.label, 'zh-CN', { numeric: true })).map(child => tree(child, depth + 1))}
-      {!node.hosts.length && !node.folders.size && <p className="manager-empty">{term ? '没有匹配的本地连接。' : '默认文件夹暂无连接。'}</p>}
+      {!node.hosts.length && !node.folders.size && <p className="manager-empty">{term ? uiText("没有匹配的本地连接。") : uiText("默认文件夹暂无连接。")}</p>}
     </>}
   </section>
 
@@ -313,7 +315,7 @@ export function ConnectionManager({ hosts, termius, sources, clip, pasting, onCl
     onTermiusTransfer({ direction: 'from', group: folder, hostId })
   }
   const option = (label: string, action: () => void | Promise<unknown>, disabled = false) =>
-    <button type="button" role="menuitem" disabled={disabled} onClick={() => run(action)}>{label}</button>
+    <button type="button" role="menuitem" disabled={disabled} onClick={() => run(action)}>{uiText(label)}</button>
   const importSource = async (kind: 'folder' | 'backup', group: string, detectedPath?: string) => {
     if (await onImportSource(kind, group, detectedPath)) revealGroup(group)
   }
@@ -322,7 +324,7 @@ export function ConnectionManager({ hosts, termius, sources, clip, pasting, onCl
     排序: ([['name', '名称'], ['host', '主机'], ['port', '端口'], ['username', '用户']] as const)
       .map(([key, label]) => <button type="button" role="menuitem" key={key} onClick={() => run(() => {
         setDescending(sortKey === key ? !descending : false); setSortKey(key)
-      })}>{label}{sortKey === key ? descending ? ' ↓' : ' ↑' : ''}</button>),
+      })}>{uiText(label)}{sortKey === key ? descending ? ' ↓' : ' ↑' : ''}</button>),
     导入: <>{option('Workbench 备份…', () => importSource('backup', group))}
       {option('FinalShell 目录…', () => importSource('folder', group))}
       {sources?.[0] && option('本机 FinalShell', () => importSource('folder', group, sources[0].path))}
@@ -332,58 +334,57 @@ export function ConnectionManager({ hosts, termius, sources, clip, pasting, onCl
       {option('全部…', () => api().exportWorkspace())}</>,
   }
 
-  return <Modal title="连接管理器" onClose={onClose} wide className="connection-manager">
+  return <Modal title={uiText("连接管理器")} onClose={onClose} wide className="connection-manager">
     <div className="manager-toolbar">
-      <button className="muted-button" onClick={() => onNew(activeGroup)}><Plus size={15} /> 新建连接</button>
-      <button className="icon-button" title="新建文件夹" onClick={() => editItem({ kind: 'new', parent: activeGroup })}><FolderPlus size={16} /></button>
-      <button className="muted-button" title="导入连接" onClick={() => onImport(activeGroup)}><FolderInput size={15} /> 导入</button>
-      <button className="icon-button" title="折叠全部文件夹" onClick={() => setCollapsed(new Set([...keys(root), ...(finalShellRoot ? keys(finalShellRoot) : []), 'termius']))}><SquareMinus size={16} /></button>
-      <button className="icon-button" title="展开全部文件夹" onClick={() => setCollapsed(new Set())}><SquarePlus size={16} /></button>
-      <div className="manager-search"><Search size={15} /><input data-initial-focus aria-label="搜索连接" placeholder="名称、地址或用户名"
+      <button className="muted-button" onClick={() => onNew(activeGroup)}><Plus size={15} />{uiText("新建连接")}</button>
+      <button className="icon-button" title={uiText("新建文件夹")} onClick={() => editItem({ kind: 'new', parent: activeGroup })}><FolderPlus size={16} /></button>
+      <button className="muted-button" title={uiText("导入连接")} onClick={() => onImport(activeGroup)}><FolderInput size={15} />{uiText("导入")}</button>
+      <button className="icon-button" title={uiText("折叠全部文件夹")} onClick={() => setCollapsed(new Set([...keys(root), ...(finalShellRoot ? keys(finalShellRoot) : []), 'termius']))}><SquareMinus size={16} /></button>
+      <button className="icon-button" title={uiText("展开全部文件夹")} onClick={() => setCollapsed(new Set())}><SquarePlus size={16} /></button>
+      <div className="manager-search"><Search size={15} /><input data-initial-focus aria-label={uiText("搜索连接")} placeholder={uiText("名称、地址或用户名")}
         value={query} onChange={event => setQuery(event.target.value)} /></div>
-      <select aria-label="筛选连接来源" value={visibleScope} onChange={event => setScope(event.target.value as 'all' | Source)}>
-        <option value="all">全部</option><option value="local">本地</option>{termius?.email && <option value="termius">Termius</option>}
+      <select aria-label={uiText("筛选连接来源")} value={visibleScope} onChange={event => setScope(event.target.value as 'all' | Source)}>
+        <option value="all">{uiText("全部")}</option><option value="local">{uiText("本地")}</option>{termius?.email && <option value="termius">Termius</option>}
       </select>
-      <label className="manager-trash-toggle"><input type="checkbox" checked={showTrash} onChange={event => setShowTrash(event.target.checked)} />显示已删除</label>
+      <label className="manager-trash-toggle"><input type="checkbox" checked={showTrash} onChange={event => setShowTrash(event.target.checked)} />{uiText("显示已删除")}</label>
     </div>
     {!!sources?.length && <div className="manager-detected">
-      <span>已检测到本机 FinalShell 配置</span><button className="text-button" onClick={() => run(() => importSource('folder', '', sources[0].path))}>导入到默认文件夹</button>
+      <span>{uiText("已检测到本机 FinalShell 配置")}</span><button className="text-button" onClick={() => run(() => importSource('folder', '', sources[0].path))}>{uiText("导入到默认文件夹")}</button>
     </div>}
-    {error && !edit && <p className="field-error" role="alert">{error}</p>}
+    {error && !edit && <p className="field-error" role="alert">{uiText(error)}</p>}
     <div className="manager-list" onContextMenu={event => {
       if (local) openMenu(event, { kind: 'folder', group: activeGroup })
     }}>
-      <div className="manager-columns manager-header"><span>名称</span><span>主机</span><span>端口</span><span>用户</span><span /></div>
+      <div className="manager-columns manager-header"><span>{uiText("名称")}</span><span>{uiText("主机")}</span><span>{uiText("端口")}</span><span>{uiText("用户")}</span><span /></div>
       {local && tree(root, 0)}
       {local && finalShellRoot && tree(finalShellRoot, 0)}
       {cloud && <section>
         {folderHeader('termius', 'Termius', 0, { kind: 'vault' }, onVault)}
         {expanded('termius') && (cloudHosts.length ? cloudHosts
           .map(host => connectionRow(host, 'termius', 1, () => onTermius(host, !closeOnConnect))) :
-          <p className="manager-empty">{term ? '没有匹配的 Termius 连接。' : '此 Vault 暂无连接。'}</p>)}
+          <p className="manager-empty">{term ? uiText("没有匹配的 Termius 连接。") : uiText("此 Vault 暂无连接。")}</p>)}
       </section>}
       {local && showTrash && <section className="manager-trash">
-        <h3>已删除</h3>
+        <h3>{uiText("已删除")}</h3>
         {library.trash.map(item => <div key={item.id} onContextMenu={event => openMenu(event, { kind: 'trash', id: item.id, name: item.name })}>
-          <span>{item.name} <small>{item.count} 个连接</small></span>
-          <button className="text-button" onClick={() => run(() => change({ action: 'restore', id: item.id }))}>恢复</button>
+          <span>{item.name} <small>{item.count}{uiText("个连接")}</small></span>
+          <button className="text-button" onClick={() => run(() => change({ action: 'restore', id: item.id }))}>{uiText("恢复")}</button>
         </div>)}
-        {!library.trash.length && <p className="manager-empty">暂无已删除项目。</p>}
+        {!library.trash.length && <p className="manager-empty">{uiText("暂无已删除项目。")}</p>}
       </section>}
     </div>
     <footer className="manager-footer">
       <label><input type="checkbox" checked={closeOnConnect} onChange={event => {
         setCloseOnConnect(event.target.checked)
         localStorage.setItem('close-connection-manager', String(event.target.checked))
-      }} />连接后关闭窗口</label>
+      }} />{uiText("连接后关闭窗口")}</label>
       {clipboardName && <span className="manager-clipboard" role="status" title={clipboardName}>
-        {pasting ? '正在粘贴…' : cloudClip?.retry ? `还有 ${cloudClip.retry.pending.length} 个连接待粘贴` :
-          `${localClip?.move ? '已剪切' : '已复制'}「${clipboardName}」`}</span>}
+        {pasting ? uiText("正在粘贴…") : cloudClip?.retry ? uiText("还有 {0} 个连接待粘贴",[cloudClip.retry.pending.length]) : uiText("{0}「{1}」",[localClip?.move ? '已剪切' : '已复制',clipboardName])}</span>}
     </footer>
     {context && target && <div className="manager-context"
       onContextMenu={event => { event.preventDefault(); event.stopPropagation() }}
       onKeyDown={navigateMenu}>
-      <div className="manager-context-panel" ref={contextPanel} role="menu" aria-label="连接管理操作" onScroll={() => setSubmenu(undefined)}>
+      <div className="manager-context-panel" ref={contextPanel} role="menu" aria-label={uiText("连接管理操作")} onScroll={() => setSubmenu(undefined)}>
         <div role="group" onPointerEnter={() => setSubmenu(undefined)}>
           {target.kind === 'host' && <>
             {option('连接', () => onLocal(target.host, !closeOnConnect))}
@@ -419,7 +420,7 @@ export function ConnectionManager({ hosts, termius, sources, clip, pasting, onCl
           {menuItem && <>
             <div role="separator" className="manager-menu-divider" />
             {option('删除', () => editItem({ kind: 'delete', item: menuItem, label }))}
-            <button type="button" role="menuitem" disabled>恢复</button>
+            <button type="button" role="menuitem" disabled>{uiText("恢复")}</button>
           </>}
           {target.kind === 'trash' && option('恢复', () => change({ action: 'restore', id: target.id }))}
           {menuHost && <>
@@ -432,17 +433,17 @@ export function ConnectionManager({ hosts, termius, sources, clip, pasting, onCl
         </div>
         {menus && <div className="manager-context-branches" role="group">
             {(Object.keys(menus) as Submenu[]).map(label =>
-              <button key={label} type="button" role="menuitem" aria-haspopup="menu" aria-expanded={submenu === label}
+              <button key={uiText(label)} type="button" role="menuitem" aria-haspopup="menu" aria-expanded={submenu === label}
                 onPointerEnter={event => { if (event.pointerType === 'mouse') openSubmenu(label, false) }}
                 onClick={event => openSubmenu(label, event.detail === 0)}>
-                {label}<ChevronRight size={13} />
+                {uiText(label)}<ChevronRight size={13} />
               </button>)}
         </div>}
       </div>
       {menus && submenu && <div ref={submenuPanel} role="menu" aria-label={submenu}
         className="manager-context-panel manager-context-submenu">{menus[submenu]}</div>}
     </div>}
-    {edit && <Modal title={edit.kind === 'new' ? '新建连接文件夹' : edit.kind === 'rename' ? '重命名' : '删除项目'}
+    {edit && <Modal title={edit.kind === 'new' ? uiText("新建连接文件夹") : edit.kind === 'rename' ? uiText("重命名") : uiText("删除项目")}
       onClose={() => { if (!busy) { setEdit(undefined); setError('') } }}>
       <form onSubmit={event => {
         event.preventDefault()
@@ -455,11 +456,10 @@ export function ConnectionManager({ hosts, termius, sources, clip, pasting, onCl
           setEdit(undefined)
         }).catch(fail).finally(() => setBusy(false))
       }}>
-        {edit.kind === 'delete' ? <p>将「{edit.label}」移入已删除项目？</p> :
-          <label>名称<input required maxLength={160} data-initial-focus value={name} onChange={event => setName(event.target.value)} /></label>}
-        {error && <p className="field-error" role="alert">{error}</p>}
-        <div className="dialog-actions"><button type="button" className="muted-button" disabled={busy} onClick={() => { setEdit(undefined); setError('') }}>取消</button>
-          <button type="submit" className={edit.kind === 'delete' ? 'danger-button' : 'accent-button'} disabled={busy}>{edit.kind === 'delete' ? '删除' : '保存'}</button></div>
+        {edit.kind === 'delete' ? <p>{uiText("将「")}{uiText(edit.label)}{uiText("」移入已删除项目？")}</p> : <label>{uiText("名称")}<input required maxLength={160} data-initial-focus value={name} onChange={event => setName(event.target.value)} /></label>}
+        {error && <p className="field-error" role="alert">{uiText(error)}</p>}
+        <div className="dialog-actions"><button type="button" className="muted-button" disabled={busy} onClick={() => { setEdit(undefined); setError('') }}>{uiText("取消")}</button>
+          <button type="submit" className={edit.kind === 'delete' ? 'danger-button' : 'accent-button'} disabled={busy}>{edit.kind === 'delete' ? uiText("删除") : uiText("保存")}</button></div>
       </form>
     </Modal>}
   </Modal>
@@ -469,18 +469,19 @@ export function QuickConnect({ hosts, sources, onOpen, onClear, onManage, onLoca
   hosts: QuickConnection[]; sources?: ImportSource[]; onOpen(connection: QuickConnection): void
   onClear(): void; onManage(): void; onLocal(): void; onImport(): void
 }) {
-  return <section className="quick-connect" aria-label="快速连接">
-    <header><h2>快速连接</h2><button className="text-button" disabled={!hosts.length} onClick={onClear}>清空记录</button></header>
+  useUiLanguage();
+  return <section className="quick-connect" aria-label={uiText("快速连接")}>
+    <header><h2>{uiText("快速连接")}</h2><button className="text-button" disabled={!hosts.length} onClick={onClear}>{uiText("清空记录")}</button></header>
     {hosts.length ? <div className="quick-list">{hosts.map(connection => {
       const { host, source } = connection
       return <button type="button" key={source + ':' + host.id} onClick={() => onOpen(connection)}>
       <span><Server size={15} /><strong title={host.name}>{host.name}</strong></span>
       <span title={host.group || defaultLabel}>{host.group || (source === 'termius' ? 'Termius' : defaultLabel)}</span><span className="mono" title={host.username}>{host.username}</span>
-    </button>})}</div> : <p className="muted quick-empty">暂无快速连接记录。</p>}
+    </button>})}</div> : <p className="muted quick-empty">{uiText("暂无快速连接记录。")}</p>}
     <div className="quick-actions">
-      <button className="muted-button" onClick={onManage}><FolderOpen size={15} /> 连接管理器</button>
-      <button className="text-button" onClick={onLocal}><Monitor size={15} /> 本地终端</button>
-      {sources?.length ? <button className="text-button" onClick={onImport}><FolderInput size={15} /> 导入本机 FinalShell</button> : null}
+      <button className="muted-button" onClick={onManage}><FolderOpen size={15} />{uiText("连接管理器")}</button>
+      <button className="text-button" onClick={onLocal}><Monitor size={15} />{uiText("本地终端")}</button>
+      {sources?.length ? <button className="text-button" onClick={onImport}><FolderInput size={15} />{uiText("导入本机 FinalShell")}</button> : null}
     </div>
   </section>
 }

@@ -1,3 +1,4 @@
+import { t as uiText,useLocale as useUiLanguage } from './ui-preferences';
 import { useState } from 'react'
 import { X } from 'lucide-react'
 import type { DiagnosticSection, NetworkEndpoint, NetworkPeer } from '../shared/api'
@@ -22,6 +23,7 @@ const endpointLabel = (endpoint: NetworkEndpoint) => endpoint.host && endpoint.p
 export function NetworkTable({ section, disconnected, stale, onTrace, onProblem }: {
   section: DiagnosticSection; disconnected?: boolean; stale?: boolean; onTrace(host: string): void; onProblem(error: unknown): void
 }) {
+  useUiLanguage();
   const [sort, setSort] = useState({ column: 2, descending: false })
   const [selected, setSelected] = useState('')
   const [tabs, setTabs] = useState<NetworkEndpoint[]>([])
@@ -65,17 +67,17 @@ export function NetworkTable({ section, disconnected, stale, onTrace, onProblem 
     } catch (error) { onProblem(error) }
   }
 
-  return <section className="network-panel" aria-label="网络连接监控"><div className="diagnostic-section endpoint-grid">
-    <ResizableTable columnKey="network" label={section.title} labels={columns}
+  return <section className="network-panel" aria-label={uiText("网络连接监控")}><div className="diagnostic-section endpoint-grid">
+    <ResizableTable columnKey="network" label={uiText(section.title)} labels={columns}
       defaults={[15, 19, 16, 10, 9, 10, 10.5, 10.5].map(width => `${width}%`)}
       sorts={columns.map((_, column) => sort.column === column ? sort.descending ? 'descending' : 'ascending' : 'none')}
       titles={columns.map((_, column) => column === 4 ? '活动连接中的不同对端 IP 数' : column >= 6 ? '两次采样之间的 TCP 传输速度；首轮采样或系统未提供计数时显示 —' : undefined)}
-      headers={columns.map((label, column) => <button key={label} type="button" onClick={() => setSort({ column, descending: sort.column === column ? !sort.descending : false })}>
-          {label}{sort.column === column && <span aria-hidden="true">{sort.descending ? ' ↓' : ' ↑'}</span>}
+      headers={columns.map((label, column) => <button key={uiText(label)} type="button" onClick={() => setSort({ column, descending: sort.column === column ? !sort.descending : false })}>
+          {uiText(label)}{sort.column === column && <span aria-hidden="true">{sort.descending ? ' ↓' : ' ↑'}</span>}
         </button>)}>
       <tbody>{rows.map(row => {
         const key = keyOf(row)
-        return <tr key={key} tabIndex={0} aria-selected={selected === key} onClick={() => open(row)} title="查看活动连接"
+        return <tr key={key} tabIndex={0} aria-selected={selected === key} onClick={() => open(row)} title={uiText("查看活动连接")}
           onContextMenu={event => { event.preventDefault(); void options(row) }} onKeyDown={event => {
             if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(row) }
             if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
@@ -89,21 +91,20 @@ export function NetworkTable({ section, disconnected, stale, onTrace, onProblem 
     </ResizableTable>
   </div>
     {tabs.length > 0 && <>
-      <DiagnosticDivider direction="horizontal" label="调整网络连接详情高度" value={height} onChange={setHeight} />
+      <DiagnosticDivider direction="horizontal" label={uiText("调整网络连接详情高度")} value={height} onChange={setHeight} />
       <div className="network-details" style={{ flexBasis: `${height}%` }}>
-        <div className="process-detail-tabs" role="tablist" aria-label="网络连接详情">
+        <div className="process-detail-tabs" role="tablist" aria-label={uiText("网络连接详情")}>
           {tabs.map(tab => <div className="process-detail-tab" key={tab.key}>
             <button type="button" role="tab" aria-selected={active === tab.key} aria-controls={'network-peer-' + encodeURIComponent(tab.key)}
               title={endpointLabel(endpoints.get(tab.key) ?? tab)} onClick={() => { setActive(tab.key); setSelected(tab.key) }}>
               {endpointLabel(endpoints.get(tab.key) ?? tab)}</button>
-            <button className="icon-button" type="button" title={`关闭 ${endpointLabel(tab)} 的连接详情`}
-              aria-label={`关闭 ${endpointLabel(tab)} 的连接详情`} onClick={() => close(tab.key)}><X size={13} /></button>
+            <button className="icon-button" type="button" title={uiText("关闭 {0} 的连接详情",[endpointLabel(tab)])}
+              aria-label={uiText("关闭 {0} 的连接详情",[endpointLabel(tab)])} onClick={() => close(tab.key)}><X size={13} /></button>
           </div>)}
         </div>
         {tabs.map(tab => <NetworkConnections key={tab.key} endpoint={endpoints.get(tab.key)} label={endpointLabel(tab)} panelKey={tab.key}
           active={active === tab.key} onTrace={onTrace} onProblem={onProblem}
-          unavailable={disconnected ? '此 SSH 会话已断开，连接详情已暂停。' : stale ? '本次读取失败，等待下次刷新。' :
-            !section.endpoints ? '暂时无法读取连接详情。' : !endpoints.has(tab.key) ? '此端口或进程已不在当前采样中，暂无活动连接。' : undefined} />)}
+          unavailable={disconnected ? uiText("此 SSH 会话已断开，连接详情已暂停。") : stale ? uiText("本次读取失败，等待下次刷新。") : !section.endpoints ? uiText("暂时无法读取连接详情。") : !endpoints.has(tab.key) ? uiText("此端口或进程已不在当前采样中，暂无活动连接。") : undefined} />)}
       </div>
     </>}
   </section>
@@ -114,6 +115,7 @@ function NetworkConnections({ endpoint, label, panelKey, active, unavailable, on
   endpoint?: NetworkEndpoint; label: string; panelKey: string; active: boolean; unavailable?: string;
   onTrace(host: string): void; onProblem(error: unknown): void
 }) {
+  useUiLanguage();
   const [sort, setSort] = useState({ column: 3, descending: true })
   const [selected, setSelected] = useState('')
   const value = (peer: NetworkPeer, column: number) => [peer.location ?? '', peer.host, Number(peer.port), peer.upload, peer.download][column]
@@ -132,15 +134,15 @@ function NetworkConnections({ endpoint, label, panelKey, active, unavailable, on
       if (action === 'trace') onTrace(peer.host.split('%')[0])
     } catch (error) { onProblem(error) }
   }
-  return <div className="diagnostic-section network-peer-list" role="tabpanel" aria-label={`${label}的活动连接`} hidden={!active}
+  return <div className="diagnostic-section network-peer-list" role="tabpanel" aria-label={uiText("{0}的活动连接",[label])} hidden={!active}
     id={'network-peer-' + encodeURIComponent(panelKey)}>
-    <ResizableTable columnKey="network-peers" label={`${label}的连接列表`} labels={peerColumns} defaults={['34%', '26%', '12%', '14%', '14%']}
+    <ResizableTable columnKey="network-peers" label={uiText("{0}的连接列表",[label])} labels={peerColumns} defaults={['34%', '26%', '12%', '14%', '14%']}
       sorts={peerColumns.map((_, column) => column === sort.column ? sort.descending ? 'descending' : 'ascending' : 'none')}
-      headers={peerColumns.map((label, column) => <button type="button" key={label} onClick={() => setSort({ column,
+      headers={peerColumns.map((label, column) => <button type="button" key={uiText(label)} onClick={() => setSort({ column,
         descending: sort.column === column ? !sort.descending : column >= 3 })}>
-        {label}{sort.column === column && <span aria-hidden="true">{sort.descending ? ' ↓' : ' ↑'}</span>}</button>)}>
+        {uiText(label)}{sort.column === column && <span aria-hidden="true">{sort.descending ? ' ↓' : ' ↑'}</span>}</button>)}>
       <tbody>{rows.map(peer => <tr key={peer.key} tabIndex={0} aria-selected={selected === peer.key} onClick={() => setSelected(peer.key)}
-        title={`本地 ${addressLabel(peer.localHost, peer.localPort)}`} onContextMenu={event => { event.preventDefault(); void options(peer) }}
+        title={uiText("本地 {0}",[addressLabel(peer.localHost, peer.localPort)])} onContextMenu={event => { event.preventDefault(); void options(peer) }}
         onKeyDown={event => { if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) { event.preventDefault(); void options(peer) } }}>
         <td title={peer.location}>{peer.location || '—'}</td><td>{peer.host}</td><td>{peer.port}</td>
         <td>{transferLabel(String(peer.upload ?? '—'))}</td><td>{transferLabel(String(peer.download ?? '—'))}</td>

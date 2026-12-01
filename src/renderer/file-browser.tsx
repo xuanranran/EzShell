@@ -1,3 +1,4 @@
+import { t as uiText,useLocale as useUiLanguage } from './ui-preferences';
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from 'react'
 import { ArrowDownToLine, ArrowUp, ArrowUpToLine, ChevronDown, ChevronRight, Folder, FolderPlus, RefreshCw, Search, X } from 'lucide-react'
 import type { Directory, FileEntry, FileMenuAction, FileOpenPreferences, PermissionScope, Transfer } from '../shared/api'
@@ -47,6 +48,7 @@ function bytes(size: number) {
 }
 
 export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProblem(error: unknown): void }) {
+  useUiLanguage();
   const columnWidths = useColumnWidths('remote-files', columns.length)
   const [directory, setDirectory] = useState<Directory>()
   const [typed, setTyped] = useState('.')
@@ -478,7 +480,7 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
   }
 
   function renameInput() {
-    return <input className="file-rename" aria-label="重命名" value={renaming!.value} autoFocus disabled={changing || busy}
+    return <input className="file-rename" aria-label={uiText("重命名")} value={renaming!.value} autoFocus disabled={changing || busy}
       ref={element => { if (element && document.activeElement !== element) { element.focus({ preventScroll: true }); element.select() } }}
       onChange={event => setRenaming(previous => previous && { ...previous, value: event.target.value })}
       onMouseDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
@@ -499,7 +501,7 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
           event.preventDefault()
           void menu(entry, path === '/' ? '/' : parent(path), true)
         }}>
-        <button title={expanded ? '折叠' : '展开'} aria-expanded={expanded} className="tree-expand" onClick={() => {
+        <button title={expanded ? uiText("折叠") : uiText("展开")} aria-expanded={expanded} className="tree-expand" onClick={() => {
           setOpen(previous => { const next = new Set(previous); if (expanded) next.delete(path); else next.add(path); return next })
           if (!expanded && !Object.hasOwn(tree, path)) void branch(path)
         }}>{expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}</button>
@@ -517,7 +519,7 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
             if (paths.includes('/')) return
             remoteDrag.begin(event, paths, () => setTreeSelection({ selected: paths, anchor: path, focused: path }))
           }}>
-          <SystemFileIcon name={label} kind="directory" opened={expanded} /><span>{label}</span>
+          <SystemFileIcon name={uiText(label)} kind="directory" opened={expanded} /><span>{uiText(label)}</span>
         </button>}
       </div>
       {depth < 24 && expanded && tree[path]?.map(child => treeNode(join(path, child.name), child.name, depth + 1, child))}
@@ -653,30 +655,30 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
   return <div className="files-pane" onClickCapture={remoteDrag.click}>
     <div className="file-tools">
       <form className="remote-path" onSubmit={event => { event.preventDefault(); void enter(typed) }}><Folder size={14} />
-        <input className="mono" aria-label="远程目录" value={typed} onChange={event => setTyped(event.target.value)} /></form>
+        <input className="mono" aria-label={uiText("远程目录")} value={typed} onChange={event => setTyped(event.target.value)} /></form>
       <div className="file-history">
         <button type="button" className="muted-button" aria-expanded={historyOpen} disabled={!history.length}
-          onClick={() => setHistoryOpen(value => !value)}>历史</button>
-        {historyOpen && <div className="file-history-list" aria-label="远程目录历史">{history.map(path =>
+          onClick={() => setHistoryOpen(value => !value)}>{uiText("历史")}</button>
+        {historyOpen && <div className="file-history-list" aria-label={uiText("远程目录历史")}>{history.map(path =>
           <button type="button" className="text-button mono" key={path} title={path} onClick={() => { setHistoryOpen(false); void enter(path) }}>{path}</button>)}</div>}
       </div>
       <div className="pane-toolbar">
-        <button className="icon-button" title="上级目录" disabled={!current || current === '/' || busy} onClick={() => current && void enter(parent(current))}><ArrowUp size={15} /></button>
-        <button className="icon-button" title="刷新目录" onClick={() => void enter(current || typed)} disabled={busy}><RefreshCw size={14} /></button>
-        <button className="icon-button" title="上传文件" disabled={!current || busy} onClick={() => current && void applyMenu('upload', current, current).catch(onProblem)}><ArrowUpToLine size={15} /></button>
-        <button className="icon-button" title="新建目录" disabled={!current || busy} onClick={() => current && void applyMenu('mkdir', current, current)}><FolderPlus size={15} /></button>
-        <button className="icon-button" title="下载选中项" disabled={!selectedPaths.length || busy || changing} onClick={() => current &&
+        <button className="icon-button" title={uiText("上级目录")} disabled={!current || current === '/' || busy} onClick={() => current && void enter(parent(current))}><ArrowUp size={15} /></button>
+        <button className="icon-button" title={uiText("刷新目录")} onClick={() => void enter(current || typed)} disabled={busy}><RefreshCw size={14} /></button>
+        <button className="icon-button" title={uiText("上传文件")} disabled={!current || busy} onClick={() => current && void applyMenu('upload', current, current).catch(onProblem)}><ArrowUpToLine size={15} /></button>
+        <button className="icon-button" title={uiText("新建目录")} disabled={!current || busy} onClick={() => current && void applyMenu('mkdir', current, current)}><FolderPlus size={15} /></button>
+        <button className="icon-button" title={uiText("下载选中项")} disabled={!selectedPaths.length || busy || changing} onClick={() => current &&
           void applyMenu('download', current, current, undefined, false, selectedEntries).catch(onProblem)}><ArrowDownToLine size={15} /></button>
       </div>
-      <label className="remote-filter"><Search size={14} /><input placeholder="筛选文件" aria-label="筛选文件" value={search}
+      <label className="remote-filter"><Search size={14} /><input placeholder={uiText("筛选文件")} aria-label={uiText("筛选文件")} value={search}
         onChange={event => { cancelRenameTimer(); setSearch(event.target.value); choose({ selected: [] }) }} /></label>
-      <label className="follow"><input type="checkbox" checked={following} onChange={event => setFollowing(event.target.checked)} />跟随终端目录</label>
+      <label className="follow"><input type="checkbox" checked={following} onChange={event => setFollowing(event.target.checked)} />{uiText("跟随终端目录")}</label>
     </div>
     <div className="file-split">
-      <nav className="remote-tree" aria-label="远程目录树" ref={treeView}>{treeNode('/', '/', 0)}</nav>
+      <nav className="remote-tree" aria-label={uiText("远程目录树")} ref={treeView}>{treeNode('/', '/', 0)}</nav>
       <div ref={fileView} className={dropTarget === current && current ? 'file-list drag-target' : 'file-list'}
         style={columnWidths.gridStyle}
-        role="grid" aria-label="远程文件列表" aria-multiselectable="true" tabIndex={0}
+        role="grid" aria-label={uiText("远程文件列表")} aria-multiselectable="true" tabIndex={0}
         aria-activedescendant={focused && entries?.some(entry => entry.name === focused) ? `${id}-file-${encodeURIComponent(focused)}` : undefined}
         {...(current ? dropHandlers(current) : {})} onContextMenu={event => { event.preventDefault(); void menu() }}
         onKeyDown={listKey}
@@ -687,7 +689,7 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
         }}>
         <div className="file-columns" role="row">{columns.map(([key, label], index) => <div key={key} role="columnheader"
           aria-sort={sort.key === key ? sort.descending ? 'descending' : 'ascending' : 'none'}>
-          <button onClick={() => { cancelRenameTimer(); setSort({ key, descending: sort.key === key && !sort.descending }) }}>{label}{sort.key === key ? sort.descending ? ' ↓' : ' ↑' : ''}</button>
+          <button onClick={() => { cancelRenameTimer(); setSort({ key, descending: sort.key === key && !sort.descending }) }}>{uiText(label)}{sort.key === key ? sort.descending ? ' ↓' : ' ↑' : ''}</button>
           {columnWidths.handle(index, label)}</div>)}</div>
         {entries?.map(entry => {
           const path = join(current!, entry.name)
@@ -712,12 +714,12 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
           <span role="gridcell">{entry.modified > 0 ? new Date(entry.modified).toLocaleString('zh-CN', { hour12: false }) : '—'}</span>
           <span role="gridcell" className="mono">{permissions(entry)}</span><span role="gridcell">{owner(entry)}</span>
         </div>})}
-        {!busy && entries?.length === 0 && <p className="muted file-note">{search ? '没有匹配的文件。' : '目录为空。'}</p>}
+        {!busy && entries?.length === 0 && <p className="muted file-note">{search ? uiText("没有匹配的文件。") : uiText("目录为空。")}</p>}
       </div>
     </div>
-    {transfer && <div className="transfer" role="status" title={transfer.error}><span>{transfer.name}</span>
-      <div className="transfer-state"><strong>{transfer.status === 'done' ? '完成' : transfer.status === 'error' ? '失败' : transfer.total ? Math.round(100 * transfer.bytes / transfer.total) + '%' : '正在传输…'}</strong>
-        {transfer.status !== 'running' && <button className="icon-button" type="button" title="关闭传输提示" aria-label="关闭传输提示" onClick={() => setTransfer(undefined)}><X size={14} /></button>}</div>
+    {transfer && <div className="transfer" role="status" title={uiText(transfer.error)}><span>{transfer.name}</span>
+      <div className="transfer-state"><strong>{transfer.status === 'done' ? uiText("完成") : transfer.status === 'error' ? uiText("失败") : transfer.total ? Math.round(100 * transfer.bytes / transfer.total) + '%' : uiText("正在传输…")}</strong>
+        {transfer.status !== 'running' && <button className="icon-button" type="button" title={uiText("关闭传输提示")} aria-label={uiText("关闭传输提示")} onClick={() => setTransfer(undefined)}><X size={14} /></button>}</div>
       {transfer.status === 'running' && <progress max={transfer.total || undefined} value={transfer.total ? transfer.bytes : undefined} />}
     </div>}
     {uploadTarget && <LocalFiles mode="upload" onClose={() => setUploadTarget(undefined)} onChoose={async paths => {
@@ -726,12 +728,11 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
     {action && <Modal title={actionTitles[action.kind]} className={action.kind === 'permissions' ? 'permission-dialog' : undefined} onClose={() => { if (!busy) setAction(undefined) }}>
       <form onSubmit={event => { event.preventDefault(); void mutate() }}>
         {action.kind === 'quickDelete' ? <>
-          <p>使用 rm 删除以下远程项目？文件夹内的内容也会删除。</p>
+          <p>{uiText("使用 rm 删除以下远程项目？文件夹内的内容也会删除。")}</p>
           <ul className="quick-delete-targets">{deletionTargets(action).map(target => <li key={target}>{target}</li>)}</ul>
-        </> : deleting ? <p>{action.batch ? `删除选中的 ${action.batch.length} 个远程项目？` : '删除此远程项目？'}</p> :
-          action.kind === 'permissions' ? <>
+        </> : deleting ? <p>{action.batch ? uiText("删除选中的 {0} 个远程项目？",[action.batch.length]) : uiText("删除此远程项目？")}</p> : action.kind === 'permissions' ? <>
             <p className="permission-name" title={action.path}><SystemFileIcon name={action.entry?.name ?? ''} kind={action.entry?.kind ?? 'file'} />
-              <span>{action.batch ? `选中的 ${action.batch.length} 个项目` : action.entry?.name}</span></p>
+              <span>{action.batch ? uiText("选中的 {0} 个项目",[action.batch.length]) : action.entry?.name}</span></p>
             {permissionGroups.map(([group, shift]) => <fieldset className="permission-group" key={group}>
               <legend>{group}</legend>
               {permissionBits.map(([label, bit]) => {
@@ -741,14 +742,13 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
                 const state = keep ? '保留原值' : checked ? '启用' : '关闭'
                 return <label key={bit} className="permission-bit" title={`${group}${label}：${state}`}>
                   <input type="checkbox" aria-label={`${group}${label}`} checked={checked} disabled={busy}
-                    ref={element => { if (element) element.indeterminate = keep }} onChange={() => cyclePermission(flag)} />{label}
+                    ref={element => { if (element) element.indeterminate = keep }} onChange={() => cyclePermission(flag)} />{uiText(label)}
                 </label>
               })}
             </fieldset>)}
-            <p className="permission-hint">空框关闭，方块保留原值，勾选启用。</p>
-            <label className="permission-value">数值
-              <input type="text" inputMode="numeric" className="mono" value={permissionText} maxLength={4}
-                aria-label="八进制权限" aria-invalid={invalidPermission} disabled={busy} placeholder={partialPermission ? '部分权限保留' : '644'}
+            <p className="permission-hint">{uiText("空框关闭，方块保留原值，勾选启用。")}</p>
+            <label className="permission-value">{uiText("数值")}<input type="text" inputMode="numeric" className="mono" value={permissionText} maxLength={4}
+                aria-label={uiText("八进制权限")} aria-invalid={invalidPermission} disabled={busy} placeholder={partialPermission ? uiText("部分权限保留") : '644'}
                 onChange={event => {
                   const value = event.target.value
                   setPermissionText(value)
@@ -758,24 +758,24 @@ export function Files({ id, cwd, onProblem }: { id: string; cwd?: string; onProb
                   }
                 }} />
             </label>
-            {invalidPermission && <p className="field-error" role="status">请输入 3 或 4 位八进制数字（0–7）。</p>}
+            {invalidPermission && <p className="field-error" role="status">{uiText("请输入 3 或 4 位八进制数字（0–7）。")}</p>}
             {(action.entry?.kind === 'directory' || action.batch?.some(item => item.kind === 'directory')) && <fieldset className="permission-recursion" disabled={busy}>
-              <legend>子目录</legend>
-              <label><input type="checkbox" checked={recursive} onChange={event => setRecursive(event.target.checked)} />递归设置子目录</label>
+              <legend>{uiText("子目录")}</legend>
+              <label><input type="checkbox" checked={recursive} onChange={event => setRecursive(event.target.checked)} />{uiText("递归设置子目录")}</label>
               {recursive && ([['all', '应用到文件和目录'], ['files', '只应用到文件'], ['directories', '只应用到目录']] as const).map(([value, label]) =>
-                <label key={value}><input type="radio" name="permission-scope" checked={scope === value} onChange={() => setScope(value)} />{label}</label>)}
+                <label key={value}><input type="radio" name="permission-scope" checked={scope === value} onChange={() => setScope(value)} />{uiText(label)}</label>)}
             </fieldset>}
-          </> : <label>名称<input required value={name} data-initial-focus onChange={event => setName(event.target.value)} /></label>}
+          </> : <label>{uiText("名称")}<input required value={name} data-initial-focus onChange={event => setName(event.target.value)} /></label>}
         {action.kind !== 'permissions' && <p className="mono file-target">{action.batch ? parent(action.path) : action.path}</p>}
-        <div className="dialog-actions"><button type="button" className="muted-button" disabled={busy} onClick={() => setAction(undefined)}>取消</button>
+        <div className="dialog-actions"><button type="button" className="muted-button" disabled={busy} onClick={() => setAction(undefined)}>{uiText("取消")}</button>
           <button type="submit" disabled={busy || (action.kind === 'permissions' && !validPermission)}
-            className={deleting ? 'danger-button' : 'accent-button'}>{deleting ? '删除' : '确认'}</button></div>
+            className={deleting ? 'danger-button' : 'accent-button'}>{deleting ? uiText("删除") : uiText("确认")}</button></div>
       </form>
     </Modal>}
-    {external && <Modal title="外部编辑器" onClose={() => void finishExternal(false)}>
-      <p className="mono file-target">{external.path}</p><p>在外部编辑器保存后，点击写回远端。</p>
-      <div className="dialog-actions"><button className="muted-button" disabled={busy} onClick={() => void finishExternal(false)}>放弃</button>
-        <button className="accent-button" disabled={busy} onClick={() => void finishExternal(true)}>写回远端</button></div>
+    {external && <Modal title={uiText("外部编辑器")} onClose={() => void finishExternal(false)}>
+      <p className="mono file-target">{external.path}</p><p>{uiText("在外部编辑器保存后，点击写回远端。")}</p>
+      <div className="dialog-actions"><button className="muted-button" disabled={busy} onClick={() => void finishExternal(false)}>{uiText("放弃")}</button>
+        <button className="accent-button" disabled={busy} onClick={() => void finishExternal(true)}>{uiText("写回远端")}</button></div>
     </Modal>}
   </div>
 }

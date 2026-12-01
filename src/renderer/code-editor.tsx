@@ -1,3 +1,4 @@
+import { t as uiText,useLocale as useUiLanguage,useAppearance } from './ui-preferences';
 import { useEffect, useRef, useState } from 'react'
 import { basicSetup } from 'codemirror'
 import { Compartment, EditorState, Prec } from '@codemirror/state'
@@ -39,36 +40,39 @@ function syntax(path: string) {
 
 const documentSyntax = (path: string, length: number) => length > textHighlightLimit ? [] : syntax(path)
 
-const editorTheme = EditorView.theme({
-  '&': { height: '100%', color: '#ddd', backgroundColor: '#101010' },
+const editorTheme = (light:boolean) => EditorView.theme({
+  '&': { height: '100%', color: 'var(--text)', backgroundColor: 'var(--sidebar)' },
   '.cm-scroller': { overflow: 'auto', fontFamily: 'var(--mono)', lineHeight: '1.55' },
-  '.cm-content': { caretColor: '#f5a980' },
-  '.cm-gutters': { color: '#929292', backgroundColor: '#191919', borderRight: '1px solid #303030' },
-  '.cm-activeLine': { backgroundColor: '#ffffff0d' },
-  '.cm-activeLineGutter': { backgroundColor: '#222222' },
-  '.cm-selectionBackground': { backgroundColor: '#594438' },
-  '&.cm-focused .cm-selectionBackground': { backgroundColor: '#8d614c' },
-  '.cm-cursor': { borderLeftColor: '#f5a980' },
-}, { dark: true })
+  '.cm-content': { caretColor: 'var(--accent)' },
+  '.cm-gutters': { color: 'var(--muted)', backgroundColor: 'var(--chrome)', borderRight: '1px solid var(--line)' },
+  '.cm-activeLine': { backgroundColor: 'color-mix(in srgb,var(--text) 5%,transparent)' },
+  '.cm-activeLineGutter': { backgroundColor: 'var(--surface)' },
+  '.cm-selectionBackground': { backgroundColor: 'color-mix(in srgb,var(--accent) 20%,transparent)' },
+  '&.cm-focused .cm-selectionBackground': { backgroundColor: 'color-mix(in srgb,var(--accent) 32%,transparent)' },
+  '.cm-cursor': { borderLeftColor: 'var(--accent)' },
+}, { dark: !light })
 
 const editorPhrases = EditorState.phrases.of({
   'current match': '当前匹配', 'on line': '所在行',
   'replaced match on line $': '已替换第 $ 行的匹配项', 'replaced $ matches': '已替换 $ 处',
 })
 
-const highlighting = syntaxHighlighting(HighlightStyle.define([
-  { tag: [tags.keyword, tags.operatorKeyword, tags.modifier], color: '#e4a2eb' },
-  { tag: [tags.string, tags.special(tags.string), tags.regexp], color: '#b7d695' },
-  { tag: [tags.number, tags.bool, tags.null, tags.color], color: '#f1bc88' },
-  { tag: [tags.typeName, tags.className, tags.tagName, tags.propertyName], color: '#92cded' },
-  { tag: [tags.definition(tags.variableName), tags.function(tags.variableName)], color: '#a4b9fc' },
-  { tag: tags.comment, color: '#8d998d', fontStyle: 'italic' },
-  { tag: [tags.heading, tags.strong], color: '#ffd8bf', fontWeight: 'bold' },
-  { tag: tags.link, color: '#a4b9fc', textDecoration: 'underline' },
-  { tag: tags.invalid, color: '#ff939b' },
+const highlighting = (light:boolean) => syntaxHighlighting(HighlightStyle.define([
+  { tag: [tags.keyword, tags.operatorKeyword, tags.modifier], color: light?'#8d3898':'#e4a2eb' },
+  { tag: [tags.string, tags.special(tags.string), tags.regexp], color: light?'#3d6c35':'#b7d695' },
+  { tag: [tags.number, tags.bool, tags.null, tags.color], color: light?'#95531b':'#f1bc88' },
+  { tag: [tags.typeName, tags.className, tags.tagName, tags.propertyName], color: light?'#216b92':'#92cded' },
+  { tag: [tags.definition(tags.variableName), tags.function(tags.variableName)], color: light?'#3558ad':'#a4b9fc' },
+  { tag: tags.comment, color: light?'#68746b':'#8d998d', fontStyle: 'italic' },
+  { tag: [tags.heading, tags.strong], color: light?'#9a542e':'#ffd8bf', fontWeight: 'bold' },
+  { tag: tags.link, color: light?'#3558ad':'#a4b9fc', textDecoration: 'underline' },
+  { tag: tags.invalid, color: light?'#b62f3c':'#ff939b' },
 ]))
 
 export default function TextEditor({ file }: { file: EditorDocument }) {
+  useUiLanguage();
+  const {resolved}=useAppearance();
+  const look=useRef(new Compartment());
   const mount = useRef<HTMLDivElement>(null)
   const editor = useRef<EditorView>(null)
   const editable = useRef(new Compartment())
@@ -119,7 +123,7 @@ export default function TextEditor({ file }: { file: EditorDocument }) {
     let original: EditorState['doc']
     const state = EditorState.create({ doc: file.text, extensions: [
       file.text.includes('\r\n') ? EditorState.lineSeparator.of('\r\n') : [],
-      basicSetup, editorTheme, language.current.of(documentSyntax(file.path, file.text.length)), highlighting, editable.current.of([]), editorPhrases, search({ createPanel: createEditorSearch }),
+      basicSetup, look.current.of([editorTheme(resolved==='light'),highlighting(resolved==='light')]), language.current.of(documentSyntax(file.path, file.text.length)), editable.current.of([]), editorPhrases, search({ createPanel: createEditorSearch }),
       EditorView.contentAttributes.of({ 'aria-label': '文件内容', spellcheck: 'false' }),
       Prec.highest(keymap.of([
         { key: 'Mod-f', scope: 'editor search-panel', run: view => focusSearch(view) },
@@ -155,38 +159,40 @@ export default function TextEditor({ file }: { file: EditorDocument }) {
     return () => { editor.current = null; view.destroy() }
   }, [file])
 
+  useEffect(()=>{editor.current?.dispatch({effects:look.current.reconfigure([editorTheme(resolved==='light'),highlighting(resolved==='light')])});},[resolved]);
+
   function editHistory(action: typeof undo) {
     const view = editor.current
     if (!view || inFlight.current) return
     if (action(view)) view.focus()
   }
 
-  return <main className="remote-editor-window" aria-label="远程文本编辑器">
-    <header className="editor-titlebar"><h1>远程文本编辑器</h1></header>
+  return <main className="remote-editor-window" aria-label={uiText("远程文本编辑器")}>
+    <header className="editor-titlebar"><h1>{uiText("远程文本编辑器")}</h1></header>
     <div className="editor-toolbar">
       <p className="mono muted editor-path" title={remotePath}><FileText size={15} /><span>{remotePath}</span></p>
-      <div className="editor-actions" role="group" aria-label="文本编辑工具">
-        <button type="button" className="muted-button" title="撤销（Ctrl+Z）" disabled={!history.undo || saving}
-          onClick={() => editHistory(undo)}><Undo2 size={14} />撤销</button>
-        <button type="button" className="muted-button" title="重做（Ctrl+Y）" disabled={!history.redo || saving}
-          onClick={() => editHistory(redo)}><Redo2 size={14} />重做</button>
-        <button type="button" className="muted-button" title="查找（Ctrl+F）" aria-expanded={findOpen}
-          onClick={() => editor.current && focusSearch(editor.current)}><Search size={14} />查找</button>
-        <button type="button" className="muted-button" title="替换（Ctrl+H）" disabled={saving}
-          onClick={() => editor.current && focusSearch(editor.current, 'replace')}><Replace size={14} />替换</button>
+      <div className="editor-actions" role="group" aria-label={uiText("文本编辑工具")}>
+        <button type="button" className="muted-button" title={uiText("撤销（Ctrl+Z）")} disabled={!history.undo || saving}
+          onClick={() => editHistory(undo)}><Undo2 size={14} />{uiText("撤销")}</button>
+        <button type="button" className="muted-button" title={uiText("重做（Ctrl+Y）")} disabled={!history.redo || saving}
+          onClick={() => editHistory(redo)}><Redo2 size={14} />{uiText("重做")}</button>
+        <button type="button" className="muted-button" title={uiText("查找（Ctrl+F）")} aria-expanded={findOpen}
+          onClick={() => editor.current && focusSearch(editor.current)}><Search size={14} />{uiText("查找")}</button>
+        <button type="button" className="muted-button" title={uiText("替换（Ctrl+H）")} disabled={saving}
+          onClick={() => editor.current && focusSearch(editor.current, 'replace')}><Replace size={14} />{uiText("替换")}</button>
       </div>
     </div>
     <div className={['code-editor', invalidQuery && 'invalid-search', saving && 'saving'].filter(Boolean).join(' ')} ref={mount} />
-    {error && <p className="field-error" role="alert">{error}</p>}
+    {error && <p className="field-error" role="alert">{uiText(error)}</p>}
     <div className="editor-footer">
       <div className="editor-meta">
-        <span>第 {position.line} 行，第 {position.column} 列</span>
-        {changed && <span className="editor-dirty" role="status">未保存</span>}
-        {findOpen && invalidQuery && <span className="editor-search-error" role="status">正则表达式无效</span>}
+        <span>{uiText("第")}{position.line}{uiText("行，第")}{position.column}{uiText("列")}</span>
+        {changed && <span className="editor-dirty" role="status">{uiText("未保存")}</span>}
+        {findOpen && invalidQuery && <span className="editor-search-error" role="status">{uiText("正则表达式无效")}</span>}
       </div>
       <div className="dialog-actions">
-        <button onClick={() => window.workbenchEditor.close()} disabled={saving} className="muted-button">关闭</button>
-        <button className="accent-button" disabled={!changed || saving} onClick={() => void save()}>{saving ? '正在保存…' : '保存到远端'}</button>
+        <button onClick={() => window.workbenchEditor.close()} disabled={saving} className="muted-button">{uiText("关闭")}</button>
+        <button className="accent-button" disabled={!changed || saving} onClick={() => void save()}>{saving ? uiText("正在保存…") : uiText("保存到远端")}</button>
       </div>
     </div>
   </main>

@@ -1,3 +1,4 @@
+import { t as uiText } from '../shared/i18n';
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises'
@@ -28,17 +29,17 @@ export function fileMenu(window: BrowserWindow, kind?: FileEntry['kind'], tree =
     Menu.buildFromTemplate(tree ? treeItems : [
       item('刷新', 'refresh'), separator,
       item('打开', 'open', single),
-      { label: '打开方式', enabled: single && kind !== 'directory', submenu: [
+      { label: uiText("打开方式"), enabled: single && kind !== 'directory', submenu: [
         radio('文本编辑器', 'preferText', preferences.mode === 'text'), radio('系统关联', 'preferSystem', preferences.mode === 'system'),
       ] },
-      { label: '选择文本编辑器', submenu: [
+      { label: uiText("选择文本编辑器"), submenu: [
         radio('内置编辑器', 'preferBuiltIn', preferences.editor === 'builtIn'), radio('外部编辑器', 'preferExternal', preferences.editor === 'external'),
         separator, item('设置外部编辑器…', 'editor'),
       ] },
       separator, item('复制路径', 'copy'), ...transferActions, separator, item('下载', 'download', selected),
       item('上传…', 'upload'),
       item('打包传输…', 'archive', single), separator,
-      { label: '新建', submenu: [item('文件夹', 'mkdir'), item('文件', 'createFile')] },
+      { label: uiText("新建"), submenu: [item('文件夹', 'mkdir'), item('文件', 'createFile')] },
       item('重命名…', 'rename', single), item('删除…', 'delete', selected), item('快速删除（rm 命令）', 'quickDelete', selected),
       separator, item('文件权限…', 'permissions', selected && (selection.permissions ?? kind !== 'link')),
     ]).popup({ window, callback: () => setTimeout(() => resolve(picked), 0) })
@@ -48,10 +49,10 @@ export function fileMenu(window: BrowserWindow, kind?: FileEntry['kind'], tree =
 export function processMenu(window: BrowserWindow, hasCommand: boolean, hasExecutable: boolean) {
   return new Promise<ProcessMenuAction | null>(resolve => {
     Menu.buildFromTemplate([
-      { label: '查看进程详情', click: () => resolve('details') }, { type: 'separator' },
-      { label: '复制 PID', click: () => resolve('pid') },
-      { label: '复制命令行', enabled: hasCommand, click: () => resolve('command') },
-      { label: '复制可执行路径', enabled: hasExecutable, click: () => resolve('executable') },
+      { label: uiText("查看进程详情"), click: () => resolve('details') }, { type: 'separator' },
+      { label: uiText("复制 PID"), click: () => resolve('pid') },
+      { label: uiText("复制命令行"), enabled: hasCommand, click: () => resolve('command') },
+      { label: uiText("复制可执行路径"), enabled: hasExecutable, click: () => resolve('executable') },
     ]).popup({ window, callback: () => setTimeout(() => resolve(null), 0) })
   })
 }
@@ -59,12 +60,12 @@ export function processMenu(window: BrowserWindow, hasCommand: boolean, hasExecu
 export function terminalMenu(window: BrowserWindow, selected: boolean, connected: boolean) {
   return new Promise<TerminalMenuAction | null>(resolve => {
     Menu.buildFromTemplate([
-      { label: '复制', enabled: selected, click: () => resolve('copy') },
-      { label: '粘贴', enabled: connected, click: () => resolve('paste') },
-      { label: '粘贴选中文本', enabled: selected && connected, click: () => resolve('pasteSelection') },
-      { type: 'separator' }, { label: '查找', click: () => resolve('find') },
-      { type: 'separator' }, { label: '清空缓存', click: () => resolve('clear') },
-      { type: 'separator' }, { label: '重新连接', enabled: !connected, click: () => resolve('reconnect') },
+      { label: uiText("复制"), enabled: selected, click: () => resolve('copy') },
+      { label: uiText("粘贴"), enabled: connected, click: () => resolve('paste') },
+      { label: uiText("粘贴选中文本"), enabled: selected && connected, click: () => resolve('pasteSelection') },
+      { type: 'separator' }, { label: uiText("查找"), click: () => resolve('find') },
+      { type: 'separator' }, { label: uiText("清空缓存"), click: () => resolve('clear') },
+      { type: 'separator' }, { label: uiText("重新连接"), enabled: !connected, click: () => resolve('reconnect') },
     ]).popup({ window, callback: () => setTimeout(() => resolve(null), 0) })
   })
 }
@@ -72,9 +73,9 @@ export function terminalMenu(window: BrowserWindow, selected: boolean, connected
 export function networkMenu(window: BrowserWindow, hasIp: boolean, hasPort: boolean) {
   return new Promise<NetworkMenuAction | null>(resolve => {
     Menu.buildFromTemplate([
-      { label: '复制 IP', enabled: hasIp, click: () => resolve('ip') },
-      { label: '复制端口', enabled: hasPort, click: () => resolve('port') },
-      { type: 'separator' }, { label: '路由追踪', enabled: hasIp, click: () => resolve('trace') },
+      { label: uiText("复制 IP"), enabled: hasIp, click: () => resolve('ip') },
+      { label: uiText("复制端口"), enabled: hasPort, click: () => resolve('port') },
+      { type: 'separator' }, { label: uiText("路由追踪"), enabled: hasIp, click: () => resolve('trace') },
     ]).popup({ window, callback: () => setTimeout(() => resolve(null), 0) })
   })
 }
@@ -82,13 +83,13 @@ export function networkMenu(window: BrowserWindow, hasIp: boolean, hasPort: bool
 export function tabMenu(window: BrowserWindow, canDuplicate: boolean, canConnect: boolean, canConnectAll: boolean, canDisconnect: boolean, hasOthers: boolean) {
   return new Promise<TabMenuAction | null>(resolve => {
     Menu.buildFromTemplate([
-      { label: '复制标签', enabled: canDuplicate, click: () => resolve('duplicate') }, { type: 'separator' },
-      { label: '连接', enabled: canConnect, click: () => resolve('connect') },
-      { label: '连接全部', enabled: canConnectAll, click: () => resolve('connectAll') },
-      { label: '断开', enabled: canDisconnect, click: () => resolve('disconnect') }, { type: 'separator' },
-      { label: '关闭', click: () => resolve('close') },
-      { label: '关闭其他', enabled: hasOthers, click: () => resolve('closeOthers') },
-      { label: '关闭全部', click: () => resolve('closeAll') },
+      { label: uiText("复制标签"), enabled: canDuplicate, click: () => resolve('duplicate') }, { type: 'separator' },
+      { label: uiText("连接"), enabled: canConnect, click: () => resolve('connect') },
+      { label: uiText("连接全部"), enabled: canConnectAll, click: () => resolve('connectAll') },
+      { label: uiText("断开"), enabled: canDisconnect, click: () => resolve('disconnect') }, { type: 'separator' },
+      { label: uiText("关闭"), click: () => resolve('close') },
+      { label: uiText("关闭其他"), enabled: hasOthers, click: () => resolve('closeOthers') },
+      { label: uiText("关闭全部"), click: () => resolve('closeAll') },
     ]).popup({ window, callback: () => setTimeout(() => resolve(null), 0) })
   })
 }
@@ -96,11 +97,11 @@ export function tabMenu(window: BrowserWindow, canDuplicate: boolean, canConnect
 export function transferMenu(window: BrowserWindow, state: { retry: boolean; downloaded: boolean; removable: boolean; canClear: boolean }) {
   return new Promise<TransferMenuAction | null>(resolve => {
     Menu.buildFromTemplate([
-      { label: '重试', enabled: state.retry, click: () => resolve('retry') },
-      { label: '打开', enabled: state.downloaded, click: () => resolve('open') },
-      { label: '打开所在位置', enabled: state.downloaded, click: () => resolve('reveal') },
-      { type: 'separator' }, { label: '删除记录', enabled: state.removable, click: () => resolve('remove') },
-      { label: '清空记录', enabled: state.canClear, click: () => resolve('clear') },
+      { label: uiText("重试"), enabled: state.retry, click: () => resolve('retry') },
+      { label: uiText("打开"), enabled: state.downloaded, click: () => resolve('open') },
+      { label: uiText("打开所在位置"), enabled: state.downloaded, click: () => resolve('reveal') },
+      { type: 'separator' }, { label: uiText("删除记录"), enabled: state.removable, click: () => resolve('remove') },
+      { label: uiText("清空记录"), enabled: state.canClear, click: () => resolve('clear') },
     ]).popup({ window, callback: () => setTimeout(() => resolve(null), 0) })
   })
 }
@@ -116,7 +117,7 @@ export class RemoteFileTools {
   constructor(private readonly window: BrowserWindow, private readonly sessions: Sessions, private readonly config: string, private readonly temp: string) {}
 
   async chooseEditor() {
-    const result = await dialog.showOpenDialog(this.window, { title: '选择外部文本编辑器', properties: ['openFile'],
+    const result = await dialog.showOpenDialog(this.window, { title: uiText("选择外部文本编辑器"), properties: ['openFile'],
       filters: process.platform === 'win32' ? [{ name: '应用程序', extensions: ['exe'] }] : undefined })
     const selected = result.filePaths[0]
     if (!selected) return null

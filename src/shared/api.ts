@@ -140,6 +140,7 @@ export type EditorApi = {
 }
 
 export interface DesktopApi {
+  uiPreferences(value?: {appearance:'auto'|'light'|'dark';language:import('./i18n').Language}): Promise<{appearance:'auto'|'light'|'dark';language:import('./i18n').Language}>
   githubSyncView(): Promise<GitHubSyncView>
   githubSyncConfigure(clientId: string, slug: string): Promise<GitHubSyncView>
   githubSyncLogin(prepare?: boolean): Promise<GitHubSyncView>

@@ -3,6 +3,7 @@ import type { DesktopApi, SessionEvent, TermiusView, Transfer } from '../shared/
 
 const invoke = (method: string, ...args: unknown[]) => ipcRenderer.invoke('workbench:' + method, ...args)
 const api: DesktopApi = {
+  uiPreferences: value => invoke('uiPreferences', value),
   githubSyncView: () => invoke('githubSyncView'),
   githubSyncConfigure: (...args) => invoke('githubSyncConfigure', ...args),
   githubSyncLogin: prepare => invoke('githubSyncLogin', prepare),
