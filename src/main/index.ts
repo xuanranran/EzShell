@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, safeStorage, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, safeStorage, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
@@ -26,6 +26,7 @@ import { GitHubSync, githubAppSlug, githubClientId } from './github-sync'
 import { githubPersonalToken } from './github-sync-api'
 import { syncPreferencesSchema } from './sync-snapshot'
 import { canonical } from './sync-vault'
+import { setLanguage } from '../shared/i18n'
 
 const rendererPath = path.join(__dirname, '../renderer/index.html')
 const isRendererUrl = rendererSource(rendererPath)
@@ -97,18 +98,27 @@ async function start() {
   let detectedPaths = new Set<string>()
   const store = new Store(path.join(app.getPath('userData'), 'workspace.json'))
   await store.load()
+  const uiPreferencesFile=path.join(app.getPath('userData'),'ui-preferences.json')
+  const uiPreferencesSchema=z.object({appearance:z.enum(['auto','light','dark']),language:z.enum(['zh-CN','zh-Hant','yue-Hant-HK','en','ja','ko','fr','de','es','ru'])}).strict()
+  let uiPreferences:z.infer<typeof uiPreferencesSchema>={appearance:'auto',language:'zh-CN'}
+  try {if((await stat(uiPreferencesFile)).size<=2048)uiPreferences=uiPreferencesSchema.parse(JSON.parse(await readFile(uiPreferencesFile,'utf8')))}catch{ /* New or invalid settings use automatic appearance and Chinese. */ }
+  nativeTheme.themeSource=uiPreferences.appearance==='auto'?'system':uiPreferences.appearance
+  setLanguage(uiPreferences.language)
   mainWindow = new BrowserWindow({
-    width: 1390, height: 860, minWidth: 970, minHeight: 610, backgroundColor: '#000000',
+    width: 1390, height: 860, minWidth: 970, minHeight: 610, backgroundColor: nativeTheme.shouldUseDarkColors?'#000000':'#f5f6f8',
     title: 'EzShell',
     titleBarStyle: 'hidden',
     ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 12, y: 16 } } :
-      { titleBarOverlay: { color: '#161616', symbolColor: '#d8d8d8', height: 46 } }),
+      { titleBarOverlay: { color: nativeTheme.shouldUseDarkColors?'#161616':'#f5f6f8', symbolColor: nativeTheme.shouldUseDarkColors?'#d8d8d8':'#30343a', height: 46 } }),
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'), sandbox: true, nodeIntegration: false, contextIsolation: true,
     },
   })
   const window = mainWindow
+  const refreshNativeAppearance=()=>{if(window.isDestroyed())return;const dark=nativeTheme.shouldUseDarkColors;window.setBackgroundColor(dark?'#000000':'#f5f6f8');if(process.platform!=='darwin')window.setTitleBarOverlay({color:dark?'#161616':'#f5f6f8',symbolColor:dark?'#d8d8d8':'#30343a',height:46})}
+  nativeTheme.on('updated',refreshNativeAppearance)
+  window.once('closed',()=>nativeTheme.off('updated',refreshNativeAppearance))
   const windowAbort = new AbortController()
   prepareNativeFileDrag(window, windowAbort.signal)
   const defaultDownloads = path.join(app.getPath('desktop'), 'Zsdownload')
@@ -220,6 +230,10 @@ async function start() {
     })
   }
   const empty = z.tuple([])
+  handle('uiPreferences',z.tuple([uiPreferencesSchema.optional()]),async value=>{
+    if(value){const changed=JSON.stringify(uiPreferences)!==JSON.stringify(value);uiPreferences=value;nativeTheme.themeSource=value.appearance==='auto'?'system':value.appearance;setLanguage(value.language);refreshNativeAppearance();if(changed)await writeAtomic(uiPreferencesFile,JSON.stringify(value))}
+    return uiPreferences
+  })
   const github = githubSync = new GitHubSync({ directory: app.getPath('userData'), store, protect,
     unprotect: async value => (await safeStorage.decryptStringAsync(Buffer.from(value, 'base64'))).result,
     open: url => shell.openExternal(url), copyDeviceCode: code => clipboard.writeText(code), signal: windowAbort.signal,

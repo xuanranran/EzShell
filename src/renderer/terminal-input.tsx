@@ -1,3 +1,4 @@
+import { t as uiText,useLocale as useUiLanguage } from './ui-preferences';
 import { useState } from 'react'
 import { Modal } from './app'
 
@@ -44,11 +45,12 @@ const printBinding = (binding: Binding) => [binding.ctrl && 'Ctrl', binding.alt 
   ({ BracketRight: ']', BracketLeft: '[', NumpadEnter: '小键盘 Enter' } as Record<string, string>)[binding.code] ?? binding.code.replace(/^(Key|Digit)/, '')].filter(Boolean).join(' + ')
 
 export function ShortcutDialog({ bindings, onChange, onClose }: { bindings: Bindings; onChange(bindings: Bindings): void; onClose(): void }) {
+  useUiLanguage();
   const [recording, setRecording] = useState<Shortcut>()
   const [error, setError] = useState('')
-  return <Modal title="终端快捷键" onClose={onClose}>
-    <p className="muted">按 Alt 或 Command 加数字 1–9，切换到对应会话。</p>
-    <p className="muted">双击 Ctrl 切换终端和命令输入框，单按 Alt 打开历史。在命令输入框内按 Tab 补全。</p>
+  return <Modal title={uiText("终端快捷键")} onClose={onClose}>
+    <p className="muted">{uiText("按 Alt 或 Command 加数字 1–9，切换到对应会话。")}</p>
+    <p className="muted">{uiText("双击 Ctrl 切换终端和命令输入框，单按 Alt 打开历史。在命令输入框内按 Tab 补全。")}</p>
     <div className="shortcut-settings">{keys.map(key => <div key={key}>
       <span>{shortcuts[key][0]}</span><kbd>{printBinding(bindings[key])}</kbd>
       {recording === key ? <button autoFocus className="muted-button" onKeyDown={event => {
@@ -69,10 +71,10 @@ export function ShortcutDialog({ bindings, onChange, onClose }: { bindings: Bind
         }
         onChange({ ...bindings, [key]: { code: event.code, ctrl: event.ctrlKey, alt: event.altKey, shift: event.shiftKey, meta: event.metaKey } })
         setRecording(undefined); setError('')
-      }}>按下组合键</button> : <button className="muted-button" onClick={() => { setRecording(key); setError('') }}>修改</button>}
+      }}>{uiText("按下组合键")}</button> : <button className="muted-button" onClick={() => { setRecording(key); setError('') }}>{uiText("修改")}</button>}
     </div>)}</div>
-    {error && <p className="field-error" role="alert">{error}</p>}
-    <div className="dialog-actions"><button className="muted-button" onClick={() => { setRecording(undefined); setError(''); onChange(defaults) }}>恢复默认</button>
-      <button className="accent-button" onClick={onClose}>完成</button></div>
+    {error && <p className="field-error" role="alert">{uiText(error)}</p>}
+    <div className="dialog-actions"><button className="muted-button" onClick={() => { setRecording(undefined); setError(''); onChange(defaults) }}>{uiText("恢复默认")}</button>
+      <button className="accent-button" onClick={onClose}>{uiText("完成")}</button></div>
   </Modal>
 }

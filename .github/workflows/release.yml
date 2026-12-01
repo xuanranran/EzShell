@@ -99,7 +99,7 @@ jobs:
             extension: dmg
           - platform: macos
             arch: arm64
-            runner: macos-15
+            runner: macos-26
             extension: dmg
     steps:
       - uses: actions/checkout@v6
@@ -341,7 +341,7 @@ jobs:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
     needs: package
-    runs-on: macos-15
+    runs-on: macos-15-intel
     permissions:
       contents: write
     steps:

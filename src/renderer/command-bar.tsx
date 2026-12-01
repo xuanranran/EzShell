@@ -1,3 +1,4 @@
+import { t as uiText,useLocale as useUiLanguage } from './ui-preferences';
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, ClipboardPaste, Code2, Copy, Maximize2, Minimize2, Search, Settings, X, Zap } from 'lucide-react'
 import type { QuickCommand } from '../shared/api'
@@ -54,6 +55,7 @@ export const CommandBar = forwardRef<CommandBarControl, {
   onFullscreen(): void; fullscreen: boolean; searching: boolean;
 }>(function CommandBar({ tab, cwd, value, onChange, onSend, history, quick, onTerminalFocus, onCopy, onPaste,
   onFind, onConnectionProperties, onConnectToggle, onDockToggle, dockVisible, onFullscreen, fullscreen, searching }, ref) {
+  useUiLanguage();
   const root = useRef<HTMLFormElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const historySearch = useRef<HTMLInputElement>(null)
@@ -168,10 +170,10 @@ export const CommandBar = forwardRef<CommandBarControl, {
     event.preventDefault(); pending.current++; setPanel(undefined); onSend(value, returnFocus, clearAfterSend)
   }}>
     <Code2 size={15} />
-    <input ref={input} aria-label="命令输入" value={value} onChange={event => {
+    <input ref={input} aria-label={uiText("命令输入")} value={value} onChange={event => {
       pending.current++; setPanel(undefined); onChange(event.target.value)
-    }} title="双击 Ctrl 切换焦点 · Alt 历史 · Tab 补全路径或命令"
-      placeholder={ready ? '命令输入 · 双击 Ctrl 切换 · Alt 历史 · Tab 补全' : '连接后可在这里输入命令'} disabled={!ready}
+    }} title={uiText("双击 Ctrl 切换焦点 · Alt 历史 · Tab 补全路径或命令")}
+      placeholder={ready ? uiText("命令输入 · 双击 Ctrl 切换 · Alt 历史 · Tab 补全") : uiText("连接后可在这里输入命令")} disabled={!ready}
       onKeyDown={event => {
         if (panel?.kind === 'completion' && currentChoice && !event.nativeEvent.isComposing &&
           !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
@@ -188,48 +190,48 @@ export const CommandBar = forwardRef<CommandBarControl, {
         if (panel?.kind === 'completion' && visibleRows.length) setSelectedRow((activeRow + 1) % visibleRows.length)
         else void complete()
       }} />
-    <button className="muted-button" disabled={!value.trim() || !ready} type="submit">发送 <span className="shortcut">↵</span></button>
-    <div className="composer-actions" role="group" aria-label="终端工具">
-      <button className="muted-button" type="button" aria-expanded={panel?.kind === 'history'} onClick={() => toggle('history')}>历史</button>
-      <button className="muted-button" type="button" aria-expanded={panel?.kind === 'options'} onClick={() => toggle('options')}>选项</button>
-      <button className="icon-button composer-connect" type="button" title={connected ? '断开当前连接' : '连接当前会话'}
-        aria-label={connected ? '断开当前连接' : '连接当前会话'} aria-pressed={connected} onClick={onConnectToggle}><Zap size={15} /></button>
-      <button className="icon-button" type="button" title="复制终端选区" aria-label="复制终端选区" onClick={onCopy}><Copy size={15} /></button>
-      <button className="icon-button" type="button" title="粘贴到终端" aria-label="粘贴到终端" disabled={!ready} onClick={onPaste}><ClipboardPaste size={15} /></button>
-      <button className="icon-button" type="button" title="查找终端内容" aria-label="查找终端内容" aria-pressed={searching} onClick={onFind}><Search size={15} /></button>
-      <button className="icon-button" type="button" title="连接属性" aria-label="连接属性" onClick={onConnectionProperties}><Settings size={15} /></button>
-      <button className="icon-button" type="button" title={dockVisible ? '隐藏底栏' : '显示底栏'} aria-label={dockVisible ? '隐藏底栏' : '显示底栏'}
+    <button className="muted-button" disabled={!value.trim() || !ready} type="submit">{uiText("发送")}<span className="shortcut">↵</span></button>
+    <div className="composer-actions" role="group" aria-label={uiText("终端工具")}>
+      <button className="muted-button" type="button" aria-expanded={panel?.kind === 'history'} onClick={() => toggle('history')}>{uiText("历史")}</button>
+      <button className="muted-button" type="button" aria-expanded={panel?.kind === 'options'} onClick={() => toggle('options')}>{uiText("选项")}</button>
+      <button className="icon-button composer-connect" type="button" title={connected ? uiText("断开当前连接") : uiText("连接当前会话")}
+        aria-label={connected ? uiText("断开当前连接") : uiText("连接当前会话")} aria-pressed={connected} onClick={onConnectToggle}><Zap size={15} /></button>
+      <button className="icon-button" type="button" title={uiText("复制终端选区")} aria-label={uiText("复制终端选区")} onClick={onCopy}><Copy size={15} /></button>
+      <button className="icon-button" type="button" title={uiText("粘贴到终端")} aria-label={uiText("粘贴到终端")} disabled={!ready} onClick={onPaste}><ClipboardPaste size={15} /></button>
+      <button className="icon-button" type="button" title={uiText("查找终端内容")} aria-label={uiText("查找终端内容")} aria-pressed={searching} onClick={onFind}><Search size={15} /></button>
+      <button className="icon-button" type="button" title={uiText("连接属性")} aria-label={uiText("连接属性")} onClick={onConnectionProperties}><Settings size={15} /></button>
+      <button className="icon-button" type="button" title={dockVisible ? uiText("隐藏底栏") : uiText("显示底栏")} aria-label={dockVisible ? uiText("隐藏底栏") : uiText("显示底栏")}
         aria-expanded={dockVisible} disabled={fullscreen} onClick={onDockToggle}>{dockVisible ? <ArrowDown size={15} /> : <ArrowUp size={15} />}</button>
-      <button className="icon-button" type="button" title={fullscreen ? '退出终端全屏' : '终端全屏'} aria-label={fullscreen ? '退出终端全屏' : '终端全屏'}
+      <button className="icon-button" type="button" title={fullscreen ? uiText("退出终端全屏") : uiText("终端全屏")} aria-label={fullscreen ? uiText("退出终端全屏") : uiText("终端全屏")}
         onClick={onFullscreen}>{fullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}</button>
     </div>
     {panel && <section className="composer-panel" data-panel={panel.kind} aria-label={titles[panel.kind]}>
-      <header><strong>{titles[panel.kind]}</strong><button type="button" className="icon-button" title="关闭命令面板" onClick={() => setPanel(undefined)}><X size={14} /></button></header>
+      <header><strong>{titles[panel.kind]}</strong><button type="button" className="icon-button" title={uiText("关闭命令面板")} onClick={() => setPanel(undefined)}><X size={14} /></button></header>
       {panel.kind === 'options' ? <div className="composer-options">
         <label><input type="checkbox" checked={returnFocus} onChange={event => {
           setReturnFocus(event.target.checked); localStorage.setItem('command-return-focus', String(event.target.checked))
-        }} />发送后返回终端</label>
+        }} />{uiText("发送后返回终端")}</label>
         <label><input type="checkbox" checked={completion} onChange={event => {
           setCompletion(event.target.checked); localStorage.setItem('command-completion', String(event.target.checked))
-        }} />使用 Tab 补全路径或命令</label>
+        }} />{uiText("使用 Tab 补全路径或命令")}</label>
         <label><input type="checkbox" checked={fullPath} onChange={event => {
           setFullPath(event.target.checked); localStorage.setItem('command-full-path', String(event.target.checked))
-        }} />补全为完整路径</label>
+        }} />{uiText("补全为完整路径")}</label>
         <label><input type="checkbox" checked={showHidden} onChange={event => {
           setShowHidden(event.target.checked); localStorage.setItem('command-hidden-paths', String(event.target.checked))
-        }} />显示隐藏的文件和目录</label>
+        }} />{uiText("显示隐藏的文件和目录")}</label>
         <label><input type="checkbox" checked={clearAfterSend} onChange={event => {
           setClearAfterSend(event.target.checked); localStorage.setItem('command-clear-after-send', String(event.target.checked))
-        }} />发送后清空</label>
-        <label>路径缓存时间（分钟） <select value={cacheMinutes} onChange={event => {
+        }} />{uiText("发送后清空")}</label>
+        <label>{uiText("路径缓存时间（分钟）")}<select value={cacheMinutes} onChange={event => {
           setCacheMinutes(Number(event.target.value)); localStorage.setItem('command-path-cache', event.target.value); pathCache.current.clear()
         }}>{[0, 1, 2, 5, 10].map(minutes => <option key={minutes} value={minutes}>{minutes || '关闭'}</option>)}</select></label>
         <button type="button" className="muted-button" onClick={() => {
           pathCache.current.clear(); pending.current++; setCacheMessage('路径缓存已清空。')
-        }}>清空路径缓存</button>
+        }}>{uiText("清空路径缓存")}</button>
         {cacheMessage && <small role="status">{cacheMessage}</small>}
       </div> : <>
-        {panel.kind === 'history' && <input ref={historySearch} className="composer-filter" aria-label="搜索命令历史" placeholder="搜索历史" value={filter}
+        {panel.kind === 'history' && <input ref={historySearch} className="composer-filter" aria-label={uiText("搜索命令历史")} placeholder={uiText("搜索历史")} value={filter}
           onChange={event => { setFilter(event.target.value); setSelectedRow(0); setSelectedField(undefined) }}
           onKeyDown={event => {
             if (event.nativeEvent.isComposing || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
@@ -250,11 +252,11 @@ export const CommandBar = forwardRef<CommandBarControl, {
         <div className="composer-picks">
           {visibleRows.map((row, index) =>
             <button type="button" key={row.value} className="mono" title={row.value} data-active-choice={index === activeRow}
-              disabled={!ready} onClick={() => pick(row.value)}>{row.label}</button>)}
+              disabled={!ready} onClick={() => pick(row.value)}>{uiText(row.label)}</button>)}
           {!visibleRows.length && <p role="status">
-            {panel.kind === 'history' ? '没有匹配的历史命令。' : '没有匹配的命令或路径。'}</p>}
+            {panel.kind === 'history' ? uiText("没有匹配的历史命令。") : uiText("没有匹配的命令或路径。")}</p>}
         </div>
-        {selectedField !== undefined && fields.length > 0 && <div className="composer-history-fields" aria-label="命令字段">
+        {selectedField !== undefined && fields.length > 0 && <div className="composer-history-fields" aria-label={uiText("命令字段")}>
           {fields.map((field, index) => <button type="button" key={index} className="mono" aria-pressed={index === selectedField}
             disabled={!ready} onClick={() => insertField(field)}>{field}</button>)}
         </div>}

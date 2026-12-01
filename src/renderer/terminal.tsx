@@ -1,3 +1,4 @@
+import { t as uiText,useLocale as useUiLanguage } from './ui-preferences';
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { Terminal, type ITheme } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
@@ -21,6 +22,7 @@ export const TerminalPane = forwardRef<TermControl, {
   onCwd(path: string): void; onError(message: string): void; onCommand(command: string): void;
   middle: MouseAction; right: MouseAction; onFind(): void; onReconnect(): void;
 }>(function TerminalPane({ tab, active, theme, size, search, onSearchClose, onCwd, onError, onCommand, middle, right, onFind, onReconnect }, ref) {
+  useUiLanguage();
   const mount = useRef<HTMLDivElement>(null)
   const term = useRef<Terminal | null>(null)
   const fit = useRef<FitAddon | null>(null)
@@ -144,23 +146,23 @@ export const TerminalPane = forwardRef<TermControl, {
   }
 
   return (
-    <section className="terminal-pane" hidden={!active} aria-label={tab.title} style={{ backgroundColor: theme.background }}>
+    <section className="terminal-pane" hidden={!active} aria-label={uiText(tab.title)} style={{ backgroundColor: theme.background }}>
       {active && search && <div className="terminal-search">
         <Search size={15} />
-        <input aria-label="查找终端内容" autoFocus value={query} onChange={event => find(event.target.value)}
+        <input aria-label={uiText("查找终端内容")} autoFocus value={query} onChange={event => find(event.target.value)}
           onKeyDown={event => {
             if (event.key === 'Enter') { event.preventDefault(); find(query, event.shiftKey) }
             if (event.key === 'Escape') onSearchClose()
-          }} placeholder="查找终端内容" />
-        {!found && <span>没有匹配</span>}
-        <button className="icon-button" title="关闭查找" onClick={onSearchClose}><X size={15} /></button>
+          }} placeholder={uiText("查找终端内容")} />
+        {!found && <span>{uiText("没有匹配")}</span>}
+        <button className="icon-button" title={uiText("关闭查找")} onClick={onSearchClose}><X size={15} /></button>
       </div>}
       <div className="terminal-mount" ref={mount} onMouseDownCapture={event => {
         if (event.button === 1) { event.preventDefault(); event.stopPropagation(); void runMouse(middle) }
       }} onAuxClick={event => { if (event.button === 1) event.preventDefault() }} onContextMenuCapture={event => {
         event.preventDefault(); event.stopPropagation(); void runMouse(right)
       }} />
-      {!['opening', 'ready'].includes(tab.status) && <div className="terminal-ended">会话已结束。<button onClick={onReconnect}>重新连接</button></div>}
+      {!['opening', 'ready'].includes(tab.status) && <div className="terminal-ended">{uiText("会话已结束。")}<button onClick={onReconnect}>{uiText("重新连接")}</button></div>}
     </section>
   )
 })

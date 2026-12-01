@@ -1,3 +1,4 @@
+import { t as uiText,useLocale as useUiLanguage } from './ui-preferences';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { ArrowUpCircle, Cable, Check, CircleHelp, Cloud, Download, FolderOpen, HardDrive, Keyboard, KeyRound, LayoutGrid, Minimize2, Plus, Search, Settings2, ShieldAlert, Trash2, X } from 'lucide-react'
 import { localShellSchema, shellLabels, type AppUpdate, type DesktopApi, type Host, type HostInput, type HostTrust, type ImportedTheme, type ImportResult, type ImportSource, type LibraryView, type LocalShell, type QuickCommand, type Resources, type Secret, type TermiusHost, type TermiusView, type Transfer, type Workspace } from '../shared/api'
@@ -14,6 +15,8 @@ import { ConnectionManager, QuickConnect, type ConnectionClipboard, type QuickCo
 import { CommandBar, workbenchFocused, type CommandBarControl } from './command-bar'
 import { LocalFiles, SpeedTestDialog, TraceDialog, TransferTools, type ToolboxTarget } from './desktop-files'
 import { Files } from './file-browser'
+import { SettingsPages,type SettingsSection } from './settings-pages'
+import { useAppearance,useLocale,setAppearance,setLanguage } from './ui-preferences'
 import { loadBindings, mouseActions, readMouseAction, readShortcut, ShortcutDialog, tabShortcutNumber, type MouseAction } from './terminal-input'
 
 declare global { interface Window { workbench: DesktopApi } }
@@ -61,6 +64,11 @@ function readRecent(): string[] | undefined {
 }
 
 export function App() {
+  useUiLanguage();
+  const {resolved:uiTheme,mode:uiAppearance}=useAppearance()
+  const uiLanguage=useLocale()
+  const [uiPreferencesReady,setUiPreferencesReady]=useState(false)
+  const [settingsPage,setSettingsPage]=useState<SettingsSection>('appearance')
   const [workspace, setWorkspace] = useState(blankWorkspace)
   const [resources, setResources] = useState(blankResources)
   const [pages, setPages] = useState<Page[]>(() => [quickPage()])
@@ -92,10 +100,10 @@ export function App() {
   const [dockHeight, setDockHeight] = useState(33)
   const primary = useRef<HTMLElement>(null)
   const [cwd, setCwd] = useState<Record<string, string>>({})
-  const [theme, setTheme] = useState(() => localStorage.getItem('terminal-theme') ?? 'graphite')
+  const [theme, setTheme] = useState(() => localStorage.getItem('terminal-theme') ?? 'auto')
   const [installedThemes, setInstalledThemes] = useState<ImportedTheme[]>([])
   const localThemes = useMemo(() => new Map(installedThemes.map(value => [`finalshell:${value.name}`, { label: value.name, colors: importedColors(value) }])), [installedThemes])
-  const terminalTheme = (Object.hasOwn(themes, theme) ? themes[theme as keyof typeof themes] : localThemes.get(theme) ?? themes.graphite).colors
+  const terminalTheme = (theme==='auto' ? uiTheme==='light'?themes.paper:themes.graphite : Object.hasOwn(themes, theme) ? themes[theme as keyof typeof themes] : localThemes.get(theme) ?? themes.graphite).colors
   const [localShell, setLocalShell] = useState<LocalShell>(() => localShellSchema.safeParse(localStorage.getItem('local-shell')).data ?? 'default')
   const [shells, setShells] = useState<LocalShell[]>(['default'])
   const [size, setSize] = useState(() => Math.max(10, Math.min(25, Number(localStorage.getItem('font-size')) || 14)))
@@ -114,11 +122,13 @@ export function App() {
   const [systemTarget, setSystemTarget] = useState<HTMLDivElement | null>(null)
   const control = (id: string) => terms.current.get(id)
   const message = (error: unknown) => setNotice({ type: 'error', text: cleanError(error) })
+  useEffect(()=>{let alive=true;void api().uiPreferences?.().then(value=>{if(alive){setAppearance(value.appearance);setLanguage(value.language)}}).catch(message).finally(()=>{if(alive)setUiPreferencesReady(true)});return()=>{alive=false}},[])
+  useEffect(()=>{if(uiPreferencesReady)void api().uiPreferences?.({appearance:uiAppearance,language:uiLanguage}).catch(message)},[uiPreferencesReady,uiAppearance,uiLanguage])
   const refresh = () => api().workspace().then(setWorkspace)
   useGitHubSyncPreferences(() => {
     void Promise.all([refresh(), api().resources().then(setResources)]).catch(message)
     window.dispatchEvent(new Event('ezshell-library-changed'))
-    setRecent(readRecent()); setTheme(localStorage.getItem('terminal-theme') ?? 'graphite')
+    setRecent(readRecent()); setTheme(localStorage.getItem('terminal-theme') ?? 'auto')
     setSize(Math.max(10, Math.min(25, Number(localStorage.getItem('font-size')) || 14)))
     setMiddle(readMouseAction('terminal-middle', 'paste')); setRight(readMouseAction('terminal-right', 'menu'))
   })
@@ -528,26 +538,26 @@ export function App() {
     <header className="titlebar">
       <div className="brand"><img className="brand-mark" src={logo} alt="" /><strong>EzShell</strong></div>
       <div className="title-actions">
-        {updates?.available && <button className="text-button" title={`EzShell v${updates.available.version} 可用`}
-          onClick={() => setDialog({ kind: 'updates' })}><ArrowUpCircle size={16} /> 有新版本</button>}
-        <button className="text-button" onClick={() => setDialog({ kind: 'sync' })}><Cloud size={16} /> 云同步</button>
-        <button className="icon-button" title="工作台设置" onClick={() => setDialog({ kind: 'settings' })}><Settings2 size={17} /></button>
+        {updates?.available && <button className="text-button" title={uiText("EzShell v{0} 可用",[updates.available.version])}
+          onClick={() => setDialog({ kind: 'updates' })}><ArrowUpCircle size={16} />{uiText("有新版本")}</button>}
+        <button className="text-button" onClick={() => setDialog({ kind: 'sync' })}><Cloud size={16} />{uiText("云同步")}</button>
+        <button className="icon-button" title={uiText("工作台设置")} onClick={() => setDialog({ kind: 'settings' })}><Settings2 size={17} /></button>
       </div>
     </header>
     <main className="workspace">
-      <aside className="sidebar" aria-label="主机侧栏">
+      <aside className="sidebar" aria-label={uiText("主机侧栏")}>
         {tabs.map(({ id, address, status }) => address && status === 'ready' && <HostMonitor key={id} id={id} address={address}
           visible={sshTab?.id === id} selected={diagnostic?.sessionId === id ? diagnostic.pane : undefined}
           systemTarget={diagnostic?.sessionId === id && diagnostic.pane === 'system' ? systemTarget : undefined}
           onOpen={openDiagnostic} onProblem={message} />)}
-        {!sshTab && <div className="monitor-idle"><p className="monitor-note">连接 SSH 后显示主机指标。</p></div>}
+        {!sshTab && <div className="monitor-idle"><p className="monitor-note">{uiText("连接 SSH 后显示主机指标。")}</p></div>}
       </aside>
-      <section ref={primary} className="primary" aria-label="终端工作区">
+      <section ref={primary} className="primary" aria-label={uiText("终端工作区")}>
         <div className="tab-row">
-          <button className="icon-button connection-launcher" title="连接管理" aria-label="连接管理" aria-haspopup="dialog"
+          <button className="icon-button connection-launcher" title={uiText("连接管理")} aria-label={uiText("连接管理")} aria-haspopup="dialog"
             onClick={() => setDialog({ kind: 'connections' })}><FolderOpen size={19} /></button>
           <div className="tab-strip" ref={tabStrip}>
-            <div className="tabs" role="tablist" aria-label="会话">
+            <div className="tabs" role="tablist" aria-label={uiText("会话")}>
               {pages.map((item, index) => {
                 const title = isTerminal(item) ? item.title : item.kind === 'quick' ? '快速连接' :
                   `${diagnosticTitles[item.pane]} · ${tabs.find(session => session.id === item.sessionId)?.title ?? 'SSH'}`
@@ -558,26 +568,26 @@ export function App() {
                       event.preventDefault(); void tabOptions(item)
                     }
                   }}>
-                  <button role="tab" aria-selected={selectedPage.id === item.id} title={title}
+                  <button role="tab" aria-selected={selectedPage.id === item.id} title={uiText(title)}
                     aria-label={isTerminal(item) ? `${title} · ${statusLabel(item.status)}` : undefined} onClick={() => selectTab(item.id)}>
-                    {isTerminal(item) && <span className={'session-dot ' + item.status} />}<span className="tab-number" aria-hidden="true">{index + 1}</span><span className="tab-label">{title}</span>
+                    {isTerminal(item) && <span className={'session-dot ' + item.status} />}<span className="tab-number" aria-hidden="true">{index + 1}</span><span className="tab-label">{uiText(title)}</span>
                   </button>
-                  <button className="icon-button" title={`关闭 ${title}`} onClick={() => close(item.id)}><X size={13} /></button>
+                  <button className="icon-button" title={uiText("关闭 {0}",[title])} onClick={() => close(item.id)}><X size={13} /></button>
                 </div>
               })}
             </div>
-            <button className="icon-button tab-add" title="新建标签页" aria-label="新建标签页" onClick={newQuickPage}><Plus size={17} /></button>
+            <button className="icon-button tab-add" title={uiText("新建标签页")} aria-label={uiText("新建标签页")} onClick={newQuickPage}><Plus size={17} /></button>
           </div>
-          {tab && <button className="icon-button" title="搜索终端" onClick={() => setSearch(value => !value)}><Search size={15} /></button>}
-          {fullscreen && <button className="icon-button" title="退出全屏" onClick={toggleFullScreen}><Minimize2 size={15} /></button>}
-          <button className={inspector ? 'icon-button toggled' : 'icon-button'} title="切换工具面板" aria-pressed={inspector}
+          {tab && <button className="icon-button" title={uiText("搜索终端")} onClick={() => setSearch(value => !value)}><Search size={15} /></button>}
+          {fullscreen && <button className="icon-button" title={uiText("退出全屏")} onClick={toggleFullScreen}><Minimize2 size={15} /></button>}
+          <button className={inspector ? 'icon-button toggled' : 'icon-button'} title={uiText("切换工具面板")} aria-pressed={inspector}
             onClick={() => setInspector(value => !value)}><HardDrive size={16} /></button>
-          <button className="icon-button" title="本地文件管理器" onClick={() => { setToolsOpen(false); setDialog({ kind: 'localFiles' }) }}><FolderOpen size={16} /></button>
-          <button className="icon-button" title="终端文件管理器" disabled={!sshTab} onClick={() => {
+          <button className="icon-button" title={uiText("本地文件管理器")} onClick={() => { setToolsOpen(false); setDialog({ kind: 'localFiles' }) }}><FolderOpen size={16} /></button>
+          <button className="icon-button" title={uiText("终端文件管理器")} disabled={!sshTab} onClick={() => {
             if (sshTab) { setToolsOpen(false); setDialog({ kind: 'remoteFiles', id: sshTab.id }) }
           }}><HardDrive size={15} /></button>
           <div className="transfer-launcher">
-            <button className={toolsOpen ? 'icon-button toggled' : 'icon-button'} title="诊断与传输" aria-expanded={toolsOpen}
+            <button className={toolsOpen ? 'icon-button toggled' : 'icon-button'} title={uiText("诊断与传输")} aria-expanded={toolsOpen}
               onClick={() => setToolsOpen(value => !value)}><LayoutGrid size={16} /></button>
             {toolsOpen && <TransferTools targets={toolboxTargets} activeSessionId={sshTab?.id} folder={downloadFolder}
               transfers={transfers} onRemove={id => setTransfers(items => items.filter(item => id ? item.id !== id : item.status === 'running'))} onProblem={message} onFolder={() => { setToolsOpen(false); setDialog({ kind: 'downloadFolder' }) }}
@@ -604,7 +614,7 @@ export function App() {
           onSearchClose={() => { setSearch(false); control(item.id)?.focus() }}
           onCwd={path => setCwd(current => current[item.id] === path ? current : { ...current, [item.id]: path })} onError={message} onCommand={recordCommand} />)}
           {diagnostic?.pane === 'system' && (sshTab ? <div className="diagnostic-page" ref={setSystemTarget} /> :
-            <p className="diagnostic-closed">此 SSH 会话已断开。</p>)}
+            <p className="diagnostic-closed">{uiText("此 SSH 会话已断开。")}</p>)}
           {pages.flatMap(page => {
             if (isTerminal(page) || page.kind !== 'diagnostic' || page.pane === 'system') return []
             const session = tabs.find(item => item.id === page.sessionId)
@@ -622,7 +632,7 @@ export function App() {
           onConnectionProperties={() => openConnectionProperties(tab)} onDockToggle={() => setInspector(value => !value)} dockVisible={inspector}
           onFullscreen={toggleFullScreen} fullscreen={fullscreen} searching={search} />}
         {owner && <>
-          <div className="dock-handle" hidden={!tab || !inspector} role="separator" aria-label="调整工具面板高度" aria-orientation="horizontal"
+          <div className="dock-handle" hidden={!tab || !inspector} role="separator" aria-label={uiText("调整工具面板高度")} aria-orientation="horizontal"
             aria-valuemin={24} aria-valuemax={64} aria-valuenow={dockHeight} tabIndex={0}
             onPointerDown={event => event.currentTarget.setPointerCapture(event.pointerId)}
             onPointerMove={event => {
@@ -644,7 +654,7 @@ export function App() {
       </section>
     </main>
     {notice && <button role="status" className={'toast ' + notice.type} onClick={() => setNotice(undefined)}>
-      {notice.type === 'success' ? <Check size={17} /> : <CircleHelp size={17} />}<span>{notice.text}</span><X size={15} />
+      {notice.type === 'success' ? <Check size={17} /> : <CircleHelp size={17} />}<span>{uiText(notice.text)}</span><X size={15} />
     </button>}
     {(dialog?.kind === 'connections' || dialog?.fromManager) && <ConnectionManager hosts={workspace.hosts} termius={termius} sources={sources}
       clip={connectionClip} pasting={pastingConnection} onClip={setConnectionClip} onPaste={pasteConnection}
@@ -680,10 +690,9 @@ export function App() {
     {dialog?.kind === 'localFiles' && <LocalFiles mode="browse" onClose={() => setDialog(undefined)} />}
     {dialog?.kind === 'downloadFolder' && <LocalFiles mode="folder" initial={downloadFolder} onClose={() => setDialog(undefined)}
       onChoose={async ([folder]) => setDownloadFolder(await api().setDownloadFolder(folder))} />}
-    {dialog?.kind === 'remoteFiles' && <Modal wide className="remote-file-dialog" title={fileSession ? `终端文件管理器 · ${fileSession.title}` : '终端文件管理器'}
+    {dialog?.kind === 'remoteFiles' && <Modal wide className="remote-file-dialog" title={fileSession ? uiText("终端文件管理器 · {0}",[fileSession.title]) : uiText("终端文件管理器")}
       onClose={() => setDialog(undefined)}>
-      {fileSession ? <Files key={fileSession.id} id={fileSession.id} cwd={cwd[fileSession.id]} onProblem={message} /> :
-        <p>该 SSH 会话已断开。</p>}
+      {fileSession ? <Files key={fileSession.id} id={fileSession.id} cwd={cwd[fileSession.id]} onProblem={message} /> : <p>{uiText("该 SSH 会话已断开。")}</p>}
     </Modal>}
     {dialog?.kind === 'githubSync' && <GitHubSyncDialog onClose={() => setDialog(undefined)} />}
     {dialog?.kind === 'sync' && <CloudSyncDialog onClose={() => setDialog(undefined)}
@@ -696,10 +705,10 @@ export function App() {
         setNotice({ type: 'success', text: `${dialog.transfer?.direction === 'to' ? '复制到 Termius' : '从 Termius 导入'}完成，共处理 ${count} 个连接。` })
         returnToManager()
       }} />}
-    {dialog?.kind === 'delete' && <Modal title="删除连接" onClose={returnToManager}>
-      <p>从本地工作区删除「{dialog.host.name}」？</p>
-      <div className="dialog-actions"><button className="muted-button" onClick={returnToManager}>取消</button>
-        <button className="danger-button" onClick={() => api().removeHost(dialog.host.id).then(refresh).then(returnToManager).catch(message)}>删除</button></div>
+    {dialog?.kind === 'delete' && <Modal title={uiText("删除连接")} onClose={returnToManager}>
+      <p>{uiText("从本地工作区删除「")}{dialog.host.name}」？</p>
+      <div className="dialog-actions"><button className="muted-button" onClick={returnToManager}>{uiText("取消")}</button>
+        <button className="danger-button" onClick={() => api().removeHost(dialog.host.id).then(refresh).then(returnToManager).catch(message)}>{uiText("删除")}</button></div>
     </Modal>}
     {dialog?.kind === 'cloud' && <FinalShellDialog onClose={returnToManager} onSuccess={async result => {
       await refresh()
@@ -707,79 +716,70 @@ export function App() {
         ? `已读取 ${result.snapshots} 份云备份。新增 ${result.added} 个连接和 ${result.commandsAdded} 条快捷命令，跳过 ${result.skipped} 个连接。`
         : '此账号没有云备份。' })
     }} />}
-    {dialog?.kind === 'settings' && <Modal title="工作台设置" onClose={() => setDialog(undefined)}>
-      <div className="form-grid">
-        <label>终端配色<select value={Object.hasOwn(themes, theme) || localThemes.has(theme) ? theme : 'graphite'}
-          onChange={event => { setTheme(event.target.value); localStorage.setItem('terminal-theme', event.target.value) }}>
-          <optgroup label="内置配色">{Object.entries(themes).map(([id, value]) => <option key={id} value={id}>{value.label}</option>)}</optgroup>
-          {localThemes.size > 0 && <optgroup label="本机 FinalShell">{[...localThemes].map(([id, value]) => <option key={id} value={id}>{value.label}</option>)}</optgroup>}
-        </select></label>
-        <label>终端字号<input type="number" min={10} max={25} value={size} onChange={event => {
-          const value = Math.max(10, Math.min(25, Number(event.target.value) || 14)); setSize(value); localStorage.setItem('font-size', String(value))
-        }} /></label>
-        <div className="theme-preview wide-field mono" aria-label="终端配色预览" style={{ background: terminalTheme.background, color: terminalTheme.foreground }}>
-          <span><span style={{ color: terminalTheme.green }}>demo@host</span> <span style={{ color: terminalTheme.blue }}>~</span> $ ls -a</span>
-          <span style={{ color: terminalTheme.cyan }}>Documents&nbsp;&nbsp;Projects&nbsp;&nbsp;▐</span>
-          <span className="theme-swatches" aria-hidden="true">{(['red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'] as const).map(color =>
-            <i key={color} style={{ background: terminalTheme[color] }} />)}</span>
+    {dialog?.kind === 'settings' && <Modal title={uiText("工作台设置")} className="workbench-settings" onClose={() => setDialog(undefined)}>
+      <SettingsPages page={settingsPage} setPage={setSettingsPage} terminal={<>
+        <h3>{uiText("终端配色")}</h3>
+        <div className="form-grid">
+          <label>{uiText("终端配色")}<select value={theme==='auto'||Object.hasOwn(themes,theme)||localThemes.has(theme) ? theme : 'auto'} onChange={event=>{setTheme(event.target.value);localStorage.setItem('terminal-theme',event.target.value)}}>
+            <option value="auto">{uiText("跟随界面")}</option>
+            <optgroup label={uiText("内置配色")}>{Object.entries(themes).map(([id,value])=><option key={id} value={id}>{uiText(value.label)}</option>)}</optgroup>
+            {localThemes.size>0&&<optgroup label={uiText("本机 FinalShell")}>{[...localThemes].map(([id,value])=><option key={id} value={id}>{uiText(value.label)}</option>)}</optgroup>}
+          </select></label>
+          <label>{uiText("终端字号")}<input type="number" min={10} max={25} value={size} onChange={event=>{const value=Math.max(10,Math.min(25,Number(event.target.value)||14));setSize(value);localStorage.setItem('font-size',String(value))}}/></label>
+          <div className="theme-preview wide-field mono" aria-label={uiText("终端配色预览")} style={{background:terminalTheme.background,color:terminalTheme.foreground}}>
+            <span><span style={{color:terminalTheme.green}}>demo@host</span> <span style={{color:terminalTheme.blue}}>~</span> $ ls -a</span>
+            <span style={{color:terminalTheme.cyan}}>Documents&nbsp;&nbsp;Projects&nbsp;&nbsp;▐</span>
+            <span className="theme-swatches" aria-hidden="true">{(['red','green','yellow','blue','magenta','cyan','white'] as const).map(color=><i key={color} style={{background:terminalTheme[color]}}/>)}</span>
+          </div>
+          <label className="wide-field">{uiText("本地终端 Shell")}<select value={localShell} onChange={event=>{const value=localShellSchema.parse(event.target.value);setLocalShell(value);localStorage.setItem('local-shell',value)}}>
+            {!shells.includes(localShell)&&<option value={localShell}>{uiText(shellLabels[localShell])}{uiText("（未检测到）")}</option>}
+            {shells.map(shell=><option key={shell} value={shell}>{uiText(shellLabels[shell])}</option>)}
+          </select></label>
         </div>
-        <label className="wide-field">本地终端 Shell<select value={localShell} onChange={event => {
-          const value = localShellSchema.parse(event.target.value)
-          setLocalShell(value); localStorage.setItem('local-shell', value)
-        }}>
-          {!shells.includes(localShell) && <option value={localShell}>{shellLabels[localShell]}（未检测到）</option>}
-          {shells.map(shell => <option key={shell} value={shell}>{shellLabels[shell]}</option>)}
-        </select></label>
-        {([["鼠标中键", 'terminal-middle', middle, setMiddle], ["鼠标右键", 'terminal-right', right, setRight]] as const).map(([label, key, value, change]) =>
-          <label key={key}>{label}<select value={value} onChange={event => {
-            const next = event.target.value as MouseAction; change(next); localStorage.setItem(key, next)
-          }}>{Object.entries(mouseActions).map(([action, text]) => <option key={action} value={action}>{text}</option>)}</select></label>)}
-      </div>
-      <div className="settings-resources">
-        {updates && <button className="muted-button" onClick={() => {
-          setDialog({ kind: 'updates', fromSettings: true })
-          if (!updates.checking) void refreshAppUpdate(updates.version)
-        }}><ArrowUpCircle size={15} /> 检查更新</button>}
-        <button className="muted-button" onClick={() => setDialog({ kind: 'shortcuts' })}><Keyboard size={15} /> 快捷键</button>
-        <button className="muted-button" onClick={() => setDialog({ kind: 'resources', mode: 'keys' })}><KeyRound size={15} /> 密钥管理</button>
-        <button className="muted-button" onClick={() => setDialog({ kind: 'resources', mode: 'proxies' })}><Cable size={15} /> 代理服务器</button>
-      </div>
-      <div className="dialog-actions">
-        <button className="muted-button" onClick={() => api().exportWorkspace().then(saved => saved && setNotice({ type: 'success', text: '本地备份已保存。' })).catch(message)}>
-          <Download size={16} /> 导出备份
-        </button>
-        <button className="accent-button" onClick={() => setDialog(undefined)}>完成</button>
-      </div>
+      </>} interaction={<>
+        <h3>{uiText("鼠标与快捷键")}</h3>
+        <div className="form-grid">{([["鼠标中键",'terminal-middle',middle,setMiddle],["鼠标右键",'terminal-right',right,setRight]] as const).map(([label,key,value,change])=><label key={key}>{uiText(label)}<select value={value} onChange={event=>{const next=event.target.value as MouseAction;change(next);localStorage.setItem(key,next)}}>{Object.entries(mouseActions).map(([action,text])=><option key={action} value={action}>{uiText(text)}</option>)}</select></label>)}</div>
+        <div className="settings-resources"><button className="muted-button" onClick={()=>setDialog({kind:'shortcuts'})}><Keyboard size={16}/>{uiText("快捷键")}</button></div>
+      </>} connections={<>
+        <h3>{uiText("连接与安全")}</h3>
+        <div className="settings-resource-list"><button className="muted-button" onClick={()=>setDialog({kind:'resources',mode:'keys'})}><KeyRound size={19}/><span>{uiText("密钥管理")}</span></button><button className="muted-button" onClick={()=>setDialog({kind:'resources',mode:'proxies'})}><Cable size={19}/><span>{uiText("代理服务器")}</span></button></div>
+      </>} maintenance={<>
+        <h3>{uiText("更新与备份")}</h3>
+        <div className="settings-resource-list">
+          {updates&&<button className="muted-button" onClick={()=>{setDialog({kind:'updates',fromSettings:true});if(!updates.checking)void refreshAppUpdate(updates.version)}}><ArrowUpCircle size={19}/><span>{uiText("检查更新")}</span></button>}
+          <button className="muted-button" onClick={()=>api().exportWorkspace().then(saved=>saved&&setNotice({type:'success',text:'本地备份已保存。'})).catch(message)}><Download size={19}/><span>{uiText("导出备份")}</span></button>
+        </div>
+      </>}/>
+      <div className="dialog-actions settings-footer"><button className="accent-button" onClick={()=>setDialog(undefined)}>{uiText("完成")}</button></div>
     </Modal>}
     {dialog?.kind === 'updates' && updates && <Modal className="app-update-dialog"
-      title={availableVersion ? '检测到新版本 v' + availableVersion : '应用更新'} busy={updateProgress !== undefined}
+      title={availableVersion ? '检测到新版本 v' + availableVersion : uiText("应用更新")} busy={updateProgress !== undefined}
       onClose={() => setDialog(dialog.fromSettings ? { kind: 'settings' } : undefined)}>
-      <p className="muted">当前版本 v{updates.version}{availableVersion && <> → v{availableVersion}</>}</p>
+      <p className="muted">{uiText("当前版本 v")}{updates.version}{availableVersion && <> → v{availableVersion}</>}</p>
       {updateProgress !== undefined ? <>
-        <p role="status">{updateProgress === 100 ? '正在校验并安装更新，EzShell 将自动重启…' : '正在下载更新… ' + updateProgress + '%'}</p>
-        <progress aria-label="更新下载进度" max={100} value={updateProgress} />
+        <p role="status">{updateProgress === 100 ? uiText("正在校验并安装更新，EzShell 将自动重启…") : '正在下载更新… ' + updateProgress + '%'}</p>
+        <progress aria-label={uiText("更新下载进度")} max={100} value={updateProgress} />
       </> : <>
         {(updates.checking || updates.error || !availableVersion) &&
-          <p role="status">{updates.checking ? '正在检查更新…' : updates.error ?? '已是最新版本。'}</p>}
+          <p role="status">{updates.checking ? uiText("正在检查更新…") : updates.error ?? '已是最新版本。'}</p>}
         {installError && <p role="alert" className="field-error">{installError}</p>}
         {availableVersion && <UpdateNotes key={availableVersion} version={availableVersion} />}
-        {availableVersion && <p className="muted">安装时会断开当前终端和文件传输，完成后自动重启 EzShell。</p>}
+        {availableVersion && <p className="muted">{uiText("安装时会断开当前终端和文件传输，完成后自动重启 EzShell。")}</p>}
       </>}
       <div className="dialog-actions">
         {updateProgress === undefined && (availableVersion ? <>
-          <button className="muted-button" onClick={() => void api().openAppUpdates().catch(error => setInstallError(cleanError(error)))}>完整更新日志</button>
+          <button className="muted-button" onClick={() => void api().openAppUpdates().catch(error => setInstallError(cleanError(error)))}>{uiText("完整更新日志")}</button>
           <button className="muted-button" onClick={() => {
             localStorage.setItem('skip-app-update', availableVersion)
             setDialog(dialog.fromSettings ? { kind: 'settings' } : undefined)
-          }}>跳过此版本</button>
-          <button className="muted-button" onClick={() => setDialog(dialog.fromSettings ? { kind: 'settings' } : undefined)}>稍后</button>
+          }}>{uiText("跳过此版本")}</button>
+          <button className="muted-button" onClick={() => setDialog(dialog.fromSettings ? { kind: 'settings' } : undefined)}>{uiText("稍后")}</button>
           <button className="accent-button" disabled={updates.checking} onClick={() => void installAppUpdate()}>
-            <Download size={16} /> 立即更新
-          </button>
+            <Download size={16} />{uiText("立即更新")}</button>
         </> : <>
-          <button className="muted-button" disabled={updates.checking} onClick={() => void refreshAppUpdate(updates.version)}>重新检查</button>
+          <button className="muted-button" disabled={updates.checking} onClick={() => void refreshAppUpdate(updates.version)}>{uiText("重新检查")}</button>
           {(updates.available || updates.error) && <button className="muted-button"
-            onClick={() => void api().openAppUpdates().catch(error => setInstallError(cleanError(error)))}>打开 GitHub Releases</button>}
+            onClick={() => void api().openAppUpdates().catch(error => setInstallError(cleanError(error)))}>{uiText("打开 GitHub Releases")}</button>}
         </>)}
       </div>
     </Modal>}
@@ -796,6 +796,7 @@ function ImportDialog({ onClose, onImport, onTermius, sources, onDetect }: {
   sources?: ImportSource[]; onDetect(): Promise<void>
   onClose(): void; onImport(kind: 'folder' | 'backup', path?: string): Promise<void>; onTermius?(): void
 }) {
+  useUiLanguage();
   const [selected, setSelected] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -809,46 +810,45 @@ function ImportDialog({ onClose, onImport, onTermius, sources, onDetect }: {
     finally { setBusy(false) }
   }
 
-  return <Modal title="导入已有连接" onClose={() => { if (!busy) onClose() }}>
+  return <Modal title={uiText("导入已有连接")} onClose={() => { if (!busy) onClose() }}>
     <div aria-live="polite">
-      {!sources ? <p>正在检测本机的 FinalShell 连接…</p> : sources.length === 0 ? <p>常用目录里未找到 FinalShell 连接。</p> :
-        <fieldset className="import-sources"><legend>检测到的 FinalShell 数据</legend>
+      {!sources ? <p>{uiText("正在检测本机的 FinalShell 连接…")}</p> : sources.length === 0 ? <p>{uiText("常用目录里未找到 FinalShell 连接。")}</p> : <fieldset className="import-sources"><legend>{uiText("检测到的 FinalShell 数据")}</legend>
           {sources.map(source => <label className="import-source" key={source.path}>
             <input name="import-source" type="radio" checked={selectedSource === source.path} onChange={() => setSelected(source.path)} />
-            <span><strong>{source.hosts} 个 SSH 连接</strong><code>{source.path}</code></span>
+            <span><strong>{source.hosts}{uiText("个 SSH 连接")}</strong><code>{source.path}</code></span>
           </label>)}
         </fieldset>}
-      {error && <p className="field-error" role="alert">{error}</p>}
+      {error && <p className="field-error" role="alert">{uiText(error)}</p>}
     </div>
     <div className="dialog-actions">
-      <button className="muted-button" disabled={busy} onClick={() => void onDetect()}>重新检测</button>
-      <button className="muted-button" disabled={busy} onClick={() => void run('folder')}>浏览目录</button>
-      <button className="muted-button" disabled={busy} onClick={() => void run('backup')}>打开备份</button>
-      {onTermius && <button className="muted-button" disabled={busy} onClick={onTermius}>从 Termius 导入</button>}
+      <button className="muted-button" disabled={busy} onClick={() => void onDetect()}>{uiText("重新检测")}</button>
+      <button className="muted-button" disabled={busy} onClick={() => void run('folder')}>{uiText("浏览目录")}</button>
+      <button className="muted-button" disabled={busy} onClick={() => void run('backup')}>{uiText("打开备份")}</button>
+      {onTermius && <button className="muted-button" disabled={busy} onClick={onTermius}>{uiText("从 Termius 导入")}</button>}
       {selectedSource && <button className="accent-button" disabled={busy} onClick={() => void run('folder', selectedSource)}>
-        <FolderOpen size={15} />{busy ? '正在导入…' : '导入检测到的连接'}</button>}
+        <FolderOpen size={15} />{busy ? uiText("正在导入…") : uiText("导入检测到的连接")}</button>}
     </div>
   </Modal>
 }
 
 function ImportTextDialog({ group, onClose, onImport }: { group?: string; onClose(): void; onImport(text: string): Promise<void> }) {
+  useUiLanguage();
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  return <Modal title="从文本导入连接" onClose={() => { if (!busy) onClose() }}>
+  return <Modal title={uiText("从文本导入连接")} onClose={() => { if (!busy) onClose() }}>
     <form onSubmit={event => {
       event.preventDefault()
       if (busy || !text.trim()) return
       setBusy(true); setError('')
       void onImport(text).catch(error => setError(cleanError(error))).finally(() => setBusy(false))
     }}>
-      <label>每行一个 SSH 地址，可写为 user@host:端口 或 ssh -p 端口 user@host
-        <textarea className="mono" rows={7} value={text} onChange={event => setText(event.target.value)} maxLength={200000}
+      <label>{uiText("每行一个 SSH 地址，可写为 user@host:端口 或 ssh -p 端口 user@host")}<textarea className="mono" rows={7} value={text} onChange={event => setText(event.target.value)} maxLength={200000}
           placeholder="root@192.0.2.10:2222" disabled={busy} data-initial-focus />
       </label>
-      {error && <p className="field-error" role="alert">{error}</p>}
-      <div className="dialog-actions"><button type="button" className="muted-button" disabled={busy} onClick={onClose}>取消</button>
-        <button className="accent-button" type="submit" disabled={busy || !text.trim()}>{busy ? '正在导入…' : `导入到${group?.split(' / ').at(-1) || '默认文件夹'}`}</button></div>
+      {error && <p className="field-error" role="alert">{uiText(error)}</p>}
+      <div className="dialog-actions"><button type="button" className="muted-button" disabled={busy} onClick={onClose}>{uiText("取消")}</button>
+        <button className="accent-button" type="submit" disabled={busy || !text.trim()}>{busy ? uiText("正在导入…") : uiText("导入到{0}",[group?.split(' / ').at(-1) || '默认文件夹'])}</button></div>
     </form>
   </Modal>
 }
@@ -860,6 +860,7 @@ function statusLabel(status: Tab['status']) {
 export function Modal({ title, onClose, children, wide, className, busy }: {
   title: string; onClose(): void; children: ReactNode; wide?: boolean; className?: string; busy?: boolean
 }) {
+  useUiLanguage();
   const element = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     const dialog = element.current
@@ -868,7 +869,7 @@ export function Modal({ title, onClose, children, wide, className, busy }: {
   }, [])
   return <dialog ref={element} className={['modal', wide && 'wide', className].filter(Boolean).join(' ')}
     onCancel={event => { event.preventDefault(); if (!busy) onClose() }}>
-    <div className="modal-title"><h2>{title}</h2><button className="icon-button" title="关闭" disabled={busy} onClick={onClose}><X size={17} /></button></div>
+    <div className="modal-title"><h2>{uiText(title)}</h2><button className="icon-button" title={uiText("关闭")} disabled={busy} onClick={onClose}><X size={17} /></button></div>
     {children}
   </dialog>
 }
@@ -876,6 +877,7 @@ export function Modal({ title, onClose, children, wide, className, busy }: {
 export function HostDialog({ host, group, hosts, resources, onClose, onDelete, onSave }: {
   host?: Host; group?: string; hosts: Host[]; resources: Resources; onClose(): void; onDelete(host: Host): void; onSave(host: HostInput, secret?: Secret): Promise<void>
 }) {
+  useUiLanguage();
   const [draft, setDraft] = useState<HostInput>(host ?? { ...newProfile, group: group ?? '' })
   const [secret, setSecret] = useState('')
   const [error, setError] = useState('')
@@ -890,74 +892,75 @@ export function HostDialog({ host, group, hosts, resources, onClose, onDelete, o
         secret ? draft.auth === 'key' ? { passphrase: secret } : { password: secret } : undefined)
     } catch (error) { setError(cleanError(error)); setSaving(false) }
   }
-  return <Modal title={host ? '编辑 SSH 连接' : '新建 SSH 连接'} className="ssh-host-dialog" busy={saving} onClose={onClose}>
+  return <Modal title={host ? uiText("编辑 SSH 连接") : uiText("新建 SSH 连接")} className="ssh-host-dialog" busy={saving} onClose={onClose}>
     <form onSubmit={submit}>
       <div className="ssh-host-body">
       <fieldset className="ssh-host-fields" disabled={saving}>
       <section className="ssh-form-section" aria-labelledby="ssh-connection-heading">
-        <h3 id="ssh-connection-heading">连接信息</h3>
+        <h3 id="ssh-connection-heading">{uiText("连接信息")}</h3>
         <div className="ssh-name-row">
-          <label>名称<input data-initial-focus required value={draft.name} onChange={event => field('name', event.target.value)} placeholder="例如，开发服务器" /></label>
-          <label>分组 <span className="ssh-field-optional">可选</span><input list="ssh-host-groups" value={draft.group} onChange={event => field('group', event.target.value)} placeholder="默认文件夹" /></label>
+          <label>{uiText("名称")}<input data-initial-focus required value={draft.name} onChange={event => field('name', event.target.value)} placeholder={uiText("例如，开发服务器")} /></label>
+          <label>{uiText("分组")}<span className="ssh-field-optional">{uiText("可选")}</span><input list="ssh-host-groups" value={draft.group} onChange={event => field('group', event.target.value)} placeholder={uiText("默认文件夹")} /></label>
           <datalist id="ssh-host-groups">{[...new Set(hosts.map(item => item.group).filter(Boolean))].map(value => <option key={value} value={value} />)}</datalist>
         </div>
         <div className="ssh-address-row">
-          <label>主机<input required value={draft.host} onChange={event => field('host', event.target.value)} placeholder="主机名或 IP 地址" spellCheck={false} /></label>
-          <label>端口<input required type="number" min={1} max={65535} value={draft.port || ''} onChange={event => field('port', Number(event.target.value))} /></label>
+          <label>{uiText("主机")}<input required value={draft.host} onChange={event => field('host', event.target.value)} placeholder={uiText("主机名或 IP 地址")} spellCheck={false} /></label>
+          <label>{uiText("端口")}<input required type="number" min={1} max={65535} value={draft.port || ''} onChange={event => field('port', Number(event.target.value))} /></label>
         </div>
       </section>
       <section className="ssh-form-section" aria-labelledby="ssh-auth-heading">
-        <h3 id="ssh-auth-heading">身份认证</h3>
+        <h3 id="ssh-auth-heading">{uiText("身份认证")}</h3>
         <div className="ssh-auth-grid">
-        <label>用户名<input required value={draft.username} onChange={event => field('username', event.target.value)} placeholder="例如，root 或 ubuntu" autoComplete="off" spellCheck={false} /></label>
-        <label>认证方式<select value={draft.auth} onChange={event => { field('auth', event.target.value as HostInput['auth']); setSecret('') }}>
-          <option value="password">密码</option><option value="key">SSH 私钥</option><option value="agent">SSH Agent</option>
+        <label>{uiText("用户名")}<input required value={draft.username} onChange={event => field('username', event.target.value)} placeholder={uiText("例如，root 或 ubuntu")} autoComplete="off" spellCheck={false} /></label>
+        <label>{uiText("认证方式")}<select value={draft.auth} onChange={event => { field('auth', event.target.value as HostInput['auth']); setSecret('') }}>
+          <option value="password">{uiText("密码")}</option><option value="key">{uiText("SSH 私钥")}</option><option value="agent">SSH Agent</option>
         </select></label>
-        {draft.auth === 'key' && resources.keys.length > 0 && <label className="wide-field">密钥管理<select value={draft.keyId ?? ''}
+        {draft.auth === 'key' && resources.keys.length > 0 && <label className="wide-field">{uiText("密钥管理")}<select value={draft.keyId ?? ''}
           onChange={event => { field('keyId', event.target.value || undefined); setSecret('') }}>
-          <option value="">按文件选择</option>{resources.keys.map(key => <option key={key.id} value={key.id}>{key.name}</option>)}
+          <option value="">{uiText("按文件选择")}</option>{resources.keys.map(key => <option key={key.id} value={key.id}>{key.name}</option>)}
         </select></label>}
-        {draft.auth === 'key' && !draft.keyId && <label className="wide-field">本机私钥 <span className="path-picker">
-          <input value={draft.keyPath ?? ''} readOnly placeholder="选择私钥文件" />
-          <button className="muted-button" type="button" onClick={() => api().keyFile().then(path => path && field('keyPath', path)).catch(error => setError(cleanError(error)))}>选择</button>
+        {draft.auth === 'key' && !draft.keyId && <label className="wide-field">{uiText("本机私钥")}<span className="path-picker">
+          <input value={draft.keyPath ?? ''} readOnly placeholder={uiText("选择私钥文件")} />
+          <button className="muted-button" type="button" onClick={() => api().keyFile().then(path => path && field('keyPath', path)).catch(error => setError(cleanError(error)))}>{uiText("选择")}</button>
         </span></label>}
-        {draft.auth !== 'agent' && <label className="wide-field">{draft.auth === 'key' ? '私钥口令' : '密码'} <span className="ssh-field-optional">可选</span>
-          <input type="password" value={secret} onChange={event => setSecret(event.target.value)} placeholder={host ? '留空保留已保存的凭据' : '留空可在连接时输入'} autoComplete="new-password" />
+        {draft.auth !== 'agent' && <label className="wide-field">{draft.auth === 'key' ? uiText("私钥口令") : uiText("密码")} <span className="ssh-field-optional">{uiText("可选")}</span>
+          <input type="password" value={secret} onChange={event => setSecret(event.target.value)} placeholder={host ? uiText("留空保留已保存的凭据") : uiText("留空可在连接时输入")} autoComplete="new-password" />
         </label>}
         </div>
-        <p className="ssh-form-help">{draft.auth === 'agent' ? '使用本机 SSH Agent 中已加载的密钥。' : '填写的凭据将加密保存在本机。'}</p>
+        <p className="ssh-form-help">{draft.auth === 'agent' ? uiText("使用本机 SSH Agent 中已加载的密钥。") : uiText("填写的凭据将加密保存在本机。")}</p>
       </section>
       <section className="ssh-form-section" aria-labelledby="ssh-transport-heading">
-        <h3 id="ssh-transport-heading">连接方式</h3>
+        <h3 id="ssh-transport-heading">{uiText("连接方式")}</h3>
         <div className="ssh-auth-grid">
-        <label>跳板机<select value={draft.jumpId ?? ''} onChange={event => field('jumpId', event.target.value || undefined)}>
-          <option value="">直接连接</option>{hosts.filter(item => item.id !== host?.id && !item.jumpId).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+        <label>{uiText("跳板机")}<select value={draft.jumpId ?? ''} onChange={event => field('jumpId', event.target.value || undefined)}>
+          <option value="">{uiText("直接连接")}</option>{hosts.filter(item => item.id !== host?.id && !item.jumpId).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select></label>
-        <label>代理服务器<select disabled={!!draft.jumpId} value={draft.jumpId ? '' : draft.proxyId ?? ''} onChange={event => field('proxyId', event.target.value || undefined)}>
-          <option value="">无</option>{resources.proxies.map(proxy => <option key={proxy.id} value={proxy.id}>{proxy.name}</option>)}
+        <label>{uiText("代理服务器")}<select disabled={!!draft.jumpId} value={draft.jumpId ? '' : draft.proxyId ?? ''} onChange={event => field('proxyId', event.target.value || undefined)}>
+          <option value="">{uiText("无")}</option>{resources.proxies.map(proxy => <option key={proxy.id} value={proxy.id}>{proxy.name}</option>)}
         </select></label>
         </div>
-        <p className="ssh-form-help">{draft.jumpId ? '通过跳板机连接；代理沿用跳板机自身的设置。' : draft.proxyId ? 'SSH 与 SFTP 将通过所选代理连接。' : '使用本机网络直接连接 SSH 主机。'}</p>
+        <p className="ssh-form-help">{draft.jumpId ? uiText("通过跳板机连接；代理沿用跳板机自身的设置。") : draft.proxyId ? uiText("SSH 与 SFTP 将通过所选代理连接。") : uiText("使用本机网络直接连接 SSH 主机。")}</p>
       </section>
       <details className="ssh-advanced" open={!!host?.shell}>
-        <summary>高级设置<span>{draft.shell ?? '服务器默认 Shell'}</span></summary>
-        <label>远程终端 Shell<select value={draft.shell ?? ''} onChange={event => field('shell', (event.target.value || undefined) as HostInput['shell'])}>
-          <option value="">服务器默认</option>{['bash', 'zsh', 'fish', 'sh', 'ash'].map(shell => <option key={shell}>{shell}</option>)}
+        <summary>{uiText("高级设置")}<span>{draft.shell ?? '服务器默认 Shell'}</span></summary>
+        <label>{uiText("远程终端 Shell")}<select value={draft.shell ?? ''} onChange={event => field('shell', (event.target.value || undefined) as HostInput['shell'])}>
+          <option value="">{uiText("服务器默认")}</option>{['bash', 'zsh', 'fish', 'sh', 'ash'].map(shell => <option key={shell}>{shell}</option>)}
         </select></label>
       </details>
-      {error && <p className="field-error" role="alert">{error}</p>}
+      {error && <p className="field-error" role="alert">{uiText(error)}</p>}
       </fieldset>
       </div>
       <div className="dialog-actions">
-        {host && <button className="icon-button delete-profile" disabled={saving} type="button" title="删除连接" onClick={() => onDelete(host)}><Trash2 size={17} /></button>}
-        <button type="button" className="muted-button" disabled={saving} onClick={onClose}>取消</button>
-        <button className="accent-button" disabled={saving} type="submit">{saving ? '保存中…' : '保存连接'}</button>
+        {host && <button className="icon-button delete-profile" disabled={saving} type="button" title={uiText("删除连接")} onClick={() => onDelete(host)}><Trash2 size={17} /></button>}
+        <button type="button" className="muted-button" disabled={saving} onClick={onClose}>{uiText("取消")}</button>
+        <button className="accent-button" disabled={saving} type="submit">{saving ? uiText("保存中…") : uiText("保存连接")}</button>
       </div>
     </form>
   </Modal>
 }
 
 function AuthDialog({ host, allowSaved, onClose, onConnect }: { host: Host; allowSaved: boolean; onClose(): void; onConnect(host: Host, secret?: Secret, remember?: boolean): void }) {
+  useUiLanguage();
   const [value, setValue] = useState('')
   const [remember, setRemember] = useState(true)
   const [saved, setSaved] = useState(false)
@@ -967,55 +970,56 @@ function AuthDialog({ host, allowSaved, onClose, onConnect }: { host: Host; allo
     void api().hasHostSecret(host.id).then(value => { if (active) setSaved(value) }, () => {})
     return () => { active = false }
   }, [allowSaved, host.id])
-  return <Modal title={`连接 ${host.name}`} onClose={onClose}>
+  return <Modal title={uiText("连接 {0}",[host.name])} onClose={onClose}>
     <form onSubmit={event => {
       event.preventDefault()
       onConnect(host, value ? host.auth === 'key' ? { passphrase: value } : { password: value } : undefined, remember && !!value)
     }}>
       <p className="mono muted">{host.username}@{host.host}:{host.port}</p>
-      <label>{host.auth === 'key' ? '私钥口令' : 'SSH 密码'}<input data-initial-focus type="password" value={value}
+      <label>{host.auth === 'key' ? uiText("私钥口令") : uiText("SSH 密码")}<input data-initial-focus type="password" value={value}
         required={host.auth === 'password' && !saved} onChange={event => setValue(event.target.value)}
-        placeholder={saved ? '留空使用本机已保存的凭据' : host.auth === 'key' ? '如私钥已加密，请输入口令' : '输入此连接的 SSH 密码'} autoComplete="off" /></label>
-      <label className="remember-host"><input type="checkbox" checked={remember} onChange={event => setRemember(event.target.checked)} />
-        连接成功后加密保存到本机</label>
-      <div className="dialog-actions"><button type="button" className="muted-button" onClick={onClose}>取消</button>
-        <button type="submit" className="accent-button"><Cable size={15} /> 连接</button></div>
+        placeholder={saved ? uiText("留空使用本机已保存的凭据") : host.auth === 'key' ? uiText("如私钥已加密，请输入口令") : uiText("输入此连接的 SSH 密码")} autoComplete="off" /></label>
+      <label className="remember-host"><input type="checkbox" checked={remember} onChange={event => setRemember(event.target.checked)} />{uiText("连接成功后加密保存到本机")}</label>
+      <div className="dialog-actions"><button type="button" className="muted-button" onClick={onClose}>{uiText("取消")}</button>
+        <button type="submit" className="accent-button"><Cable size={15} />{uiText("连接")}</button></div>
     </form>
   </Modal>
 }
 
 function TrustDialog({ request, onAnswer }: { request: HostTrust; onAnswer(value: boolean): void }) {
+  useUiLanguage();
   const changed = request.previous.length > 0
-  return <Modal title="SSH 主机指纹" className="trust-dialog" onClose={() => onAnswer(false)}>
+  return <Modal title={uiText("SSH 主机指纹")} className="trust-dialog" onClose={() => onAnswer(false)}>
     <div className="trust-intro"><ShieldAlert size={22} /><div>
-      <strong>{changed ? `${request.address} 的主机指纹已变化` : `首次连接 ${request.address}`}</strong>
-      <p>请通过可信途径核对服务器指纹。确认后，信任记录保存在本机。</p>
+      <strong>{changed ? uiText("{0} 的主机指纹已变化",[request.address]) : uiText("首次连接 {0}",[request.address])}</strong>
+      <p>{uiText("请通过可信途径核对服务器指纹。确认后，信任记录保存在本机。")}</p>
     </div></div>
-    {changed && <div className="trust-key"><strong>此前信任的指纹</strong>
+    {changed && <div className="trust-key"><strong>{uiText("此前信任的指纹")}</strong>
       {request.previous.map(fingerprint => <code key={fingerprint}>{fingerprint}</code>)}</div>}
-    <div className="trust-key"><strong>服务器当前提供的指纹{request.algorithm ? ` · ${request.algorithm}` : ''}</strong>
+    <div className="trust-key"><strong>{uiText("服务器当前提供的指纹")}{request.algorithm ? ` · ${request.algorithm}` : ''}</strong>
       <code>{request.fingerprint}</code></div>
     <div className="dialog-actions">
-      <button data-initial-focus type="button" className="muted-button" onClick={() => onAnswer(false)}>取消</button>
-      <button type="button" className="accent-button" onClick={() => onAnswer(true)}>{changed ? '更新本机信任并连接' : '信任并连接'}</button>
+      <button data-initial-focus type="button" className="muted-button" onClick={() => onAnswer(false)}>{uiText("取消")}</button>
+      <button type="button" className="accent-button" onClick={() => onAnswer(true)}>{changed ? uiText("更新本机信任并连接") : uiText("信任并连接")}</button>
     </div>
   </Modal>
 }
 
 function CommandDialog({ command, onClose, onSave, onRemove }: { command?: QuickCommand; onClose(): void; onSave(input: Omit<QuickCommand, 'id'> & { id?: string }): Promise<void>; onRemove(id: string): Promise<void> }) {
+  useUiLanguage();
   const [name, setName] = useState(command?.name ?? '')
   const [body, setBody] = useState(command?.command ?? '')
   const [error, setError] = useState('')
-  return <Modal title={command ? '编辑快捷命令' : '添加快捷命令'} onClose={onClose}>
+  return <Modal title={command ? uiText("编辑快捷命令") : uiText("添加快捷命令")} onClose={onClose}>
     <form onSubmit={event => {
       event.preventDefault(); onSave({ id: command?.id, name, command: body }).catch(error => setError(cleanError(error)))
     }}>
-      <label>名称<input required value={name} autoFocus onChange={event => setName(event.target.value)} /></label>
-      <label>命令<textarea required value={body} onChange={event => setBody(event.target.value)} rows={4} /></label>
-      {error && <p role="alert" className="field-error">{error}</p>}
-      <div className="dialog-actions">{command && <button className="icon-button delete-profile" type="button" title="删除快捷命令"
+      <label>{uiText("名称")}<input required value={name} autoFocus onChange={event => setName(event.target.value)} /></label>
+      <label>{uiText("命令")}<textarea required value={body} onChange={event => setBody(event.target.value)} rows={4} /></label>
+      {error && <p role="alert" className="field-error">{uiText(error)}</p>}
+      <div className="dialog-actions">{command && <button className="icon-button delete-profile" type="button" title={uiText("删除快捷命令")}
         onClick={() => onRemove(command.id).catch(error => setError(cleanError(error)))}><Trash2 size={17} /></button>}
-        <button type="button" className="muted-button" onClick={onClose}>取消</button><button className="accent-button" type="submit">保存</button></div>
+        <button type="button" className="muted-button" onClick={onClose}>{uiText("取消")}</button><button className="accent-button" type="submit">{uiText("保存")}</button></div>
     </form>
   </Modal>
 }
