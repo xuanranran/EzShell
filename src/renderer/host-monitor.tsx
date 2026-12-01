@@ -112,7 +112,7 @@ export function HostMonitor({ id, address, selected, visible, systemTarget, onOp
       <section className="monitor-block monitor-mounts" aria-label={uiText("挂载路径")} tabIndex={0}>
         {info.mounts.length ? <table className="monitor-table mount-table"><thead><tr><th>{uiText("路径")}</th><th>{uiText("可用 / 总量")}</th></tr></thead><tbody>
           {info.mounts.map((mount, index) => <tr key={`${mount.path}:${index}`}><td title={mount.path}>{mount.path}</td>
-            <td title={uiText("已使用 {0}%",[mount.percent])} style={{ background: `linear-gradient(to left, #2a3a33 ${mount.percent}%, transparent ${mount.percent}%)` }}>{formatMonitorSize(mount.availableKiB)}/{formatMonitorSize(mount.totalKiB)}</td></tr>)}
+            <td title={uiText("已使用 {0}%",[mount.percent])} style={{ background: `linear-gradient(to left, var(--monitor-disk-fill, #2a3a33) ${mount.percent}%, transparent ${mount.percent}%)` }}>{formatMonitorSize(mount.availableKiB)}/{formatMonitorSize(mount.totalKiB)}</td></tr>)}
         </tbody></table> : <p className="monitor-note">{uiText("暂无磁盘数据")}</p>}
       </section>
     </>}

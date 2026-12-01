@@ -105,18 +105,18 @@ async function start() {
   nativeTheme.themeSource=uiPreferences.appearance==='auto'?'system':uiPreferences.appearance
   setLanguage(uiPreferences.language)
   mainWindow = new BrowserWindow({
-    width: 1390, height: 860, minWidth: 970, minHeight: 610, backgroundColor: nativeTheme.shouldUseDarkColors?'#000000':'#f5f6f8',
+    width: 1390, height: 860, minWidth: 970, minHeight: 610, backgroundColor: nativeTheme.shouldUseDarkColors?'#000000':'#f2f2f2',
     title: 'EzShell',
     titleBarStyle: 'hidden',
     ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 12, y: 16 } } :
-      { titleBarOverlay: { color: nativeTheme.shouldUseDarkColors?'#161616':'#f5f6f8', symbolColor: nativeTheme.shouldUseDarkColors?'#d8d8d8':'#30343a', height: 46 } }),
+      { titleBarOverlay: { color: nativeTheme.shouldUseDarkColors?'#161616':'#f2f2f2', symbolColor: nativeTheme.shouldUseDarkColors?'#d8d8d8':'#30343a', height: 46 } }),
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'), sandbox: true, nodeIntegration: false, contextIsolation: true,
     },
   })
   const window = mainWindow
-  const refreshNativeAppearance=()=>{if(window.isDestroyed())return;const dark=nativeTheme.shouldUseDarkColors;window.setBackgroundColor(dark?'#000000':'#f5f6f8');if(process.platform!=='darwin')window.setTitleBarOverlay({color:dark?'#161616':'#f5f6f8',symbolColor:dark?'#d8d8d8':'#30343a',height:46})}
+  const refreshNativeAppearance=()=>{if(window.isDestroyed())return;const dark=nativeTheme.shouldUseDarkColors;window.setBackgroundColor(dark?'#000000':'#f2f2f2');if(process.platform!=='darwin')window.setTitleBarOverlay({color:dark?'#161616':'#f2f2f2',symbolColor:dark?'#d8d8d8':'#30343a',height:46})}
   nativeTheme.on('updated',refreshNativeAppearance)
   window.once('closed',()=>nativeTheme.off('updated',refreshNativeAppearance))
   const windowAbort = new AbortController()
