@@ -4,6 +4,7 @@ import type { EditorApi } from '../shared/api'
 const api: EditorApi = {
   platform: process.platform,
   document: () => ipcRenderer.invoke('editor:document'),
+  reopen: encoding => ipcRenderer.invoke('editor:reopen', encoding),
   onPathChanged: listener => {
     const receive = (_event: Electron.IpcRendererEvent, path: string) => listener(path)
     ipcRenderer.on('editor:path', receive)

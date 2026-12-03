@@ -18,9 +18,9 @@ import { sql } from '@codemirror/lang-sql'
 import { shell } from '@codemirror/legacy-modes/mode/shell'
 import { FileText, Redo2, Replace, Search, Undo2 } from 'lucide-react'
 import type { EditorDocument } from '../shared/api'
+import { textEncodings, textEncodingLabels, textHighlightLimit, type TextEncoding } from '../shared/text-editing'
 import { cleanError } from './error-message'
 import { createEditorSearch, focusSearch } from './editor-search'
-import { textHighlightLimit } from '../shared/text-editing'
 
 function syntax(path: string) {
   const name = path.toLowerCase().split('/').at(-1) ?? ''
@@ -69,7 +69,8 @@ const highlighting = (light:boolean) => syntaxHighlighting(HighlightStyle.define
   { tag: tags.invalid, color: light?'#b62f3c':'#ff939b' },
 ]))
 
-export default function TextEditor({ file }: { file: EditorDocument }) {
+export default function TextEditor({ file: initialFile }: { file: EditorDocument }) {
+  const [file, setFile] = useState(initialFile)
   useUiLanguage();
   const {resolved}=useAppearance();
   const look=useRef(new Compartment());
@@ -80,6 +81,7 @@ export default function TextEditor({ file }: { file: EditorDocument }) {
   const inFlight = useRef(false)
   const [changed, setChanged] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [reopening, setReopening] = useState(false)
   const [error, setError] = useState('')
   const [findOpen, setFindOpen] = useState(false)
   const [invalidQuery, setInvalidQuery] = useState(false)
@@ -118,11 +120,38 @@ export default function TextEditor({ file }: { file: EditorDocument }) {
     } finally { inFlight.current = false; setSaving(false) }
   }
 
+  async function reopen(encoding: TextEncoding | 'auto') {
+    const view = editor.current
+    if (!view || inFlight.current) return
+    inFlight.current = true
+    setSaving(true)
+    setReopening(true)
+    setError('')
+    view.dispatch({ effects: editable.current.reconfigure([EditorView.editable.of(false), EditorState.readOnly.of(true)]) })
+    try {
+      const next = await window.workbenchEditor.reopen(encoding)
+      if (next) { setFile(next); setRemotePath(next.path) }
+    } catch (error) { setError(cleanError(error)) }
+    finally {
+      if (view === editor.current) view.dispatch({ effects: editable.current.reconfigure([]) })
+      inFlight.current = false
+      setSaving(false)
+      setReopening(false)
+    }
+  }
+
   useEffect(() => {
     if (!mount.current) return
+    setChanged(false)
+    setHistory({ undo: false, redo: false })
+    setPosition({ line: 1, column: 1 })
+    setFindOpen(false)
+    setInvalidQuery(false)
+    window.workbenchEditor.setDirty(false)
     let original: EditorState['doc']
     const state = EditorState.create({ doc: file.text, extensions: [
-      file.text.includes('\r\n') ? EditorState.lineSeparator.of('\r\n') : [],
+      file.text.includes('\r\n') ? EditorState.lineSeparator.of('\r\n') :
+        file.text.includes('\r') && !file.text.includes('\n') ? EditorState.lineSeparator.of('\r') : [],
       basicSetup, look.current.of([editorTheme(resolved==='light'),highlighting(resolved==='light')]), language.current.of(documentSyntax(file.path, file.text.length)), editable.current.of([]), editorPhrases, search({ createPanel: createEditorSearch }),
       EditorView.contentAttributes.of({ 'aria-label': '文件内容', spellcheck: 'false' }),
       Prec.highest(keymap.of([
@@ -186,13 +215,22 @@ export default function TextEditor({ file }: { file: EditorDocument }) {
     {error && <p className="field-error" role="alert">{uiText(error)}</p>}
     <div className="editor-footer">
       <div className="editor-meta">
+        <label className="editor-encoding" title={uiText('按编码重新打开，不转换文件；保存时保留原编码。')}>
+          <span>{uiText('编码')}</span>
+          <select aria-label={uiText('读取编码')} value={file.format?.encoding ?? 'utf8'} disabled={saving}
+            onChange={event => void reopen(event.target.value as TextEncoding | 'auto')}>
+            <option value="auto">{uiText('自动识别')}</option>
+            {textEncodings.map(encoding => <option key={encoding} value={encoding}>{textEncodingLabels[encoding]}</option>)}
+          </select>
+          {file.format?.bom && <span>BOM</span>}
+        </label>
         <span>{uiText("第")}{position.line}{uiText("行，第")}{position.column}{uiText("列")}</span>
         {changed && <span className="editor-dirty" role="status">{uiText("未保存")}</span>}
         {findOpen && invalidQuery && <span className="editor-search-error" role="status">{uiText("正则表达式无效")}</span>}
       </div>
       <div className="dialog-actions">
         <button onClick={() => window.workbenchEditor.close()} disabled={saving} className="muted-button">{uiText("关闭")}</button>
-        <button className="accent-button" disabled={!changed || saving} onClick={() => void save()}>{saving ? uiText("正在保存…") : uiText("保存到远端")}</button>
+        <button className="accent-button" disabled={!changed || saving} onClick={() => void save()}>{reopening ? uiText('正在读取…') : saving ? uiText("正在保存…") : uiText("保存到远端")}</button>
       </div>
     </div>
   </main>

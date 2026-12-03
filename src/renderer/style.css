@@ -807,6 +807,8 @@ button.desktop-file-row:hover, button.desktop-file-row.selected { background: va
 .editor-footer { flex-wrap: wrap; margin-top: 11px }
 .editor-footer .dialog-actions { margin-top: 0; margin-left: auto }
 .editor-meta { gap: 12px; flex-wrap: wrap; color: var(--muted); font-size: 12px }
+.editor-encoding { display: inline-flex; align-items: center; gap: 6px }
+.editor-encoding select { width: auto; min-height: 28px; padding: 3px 24px 3px 7px; font-size: 12px }
 .editor-dirty { color: var(--accent) }
 .editor-search-error { color: #f2a29a }
 .code-editor { flex: 1; min-height: 0; overflow: hidden; border: 1px solid var(--tone-45403c,#45403c); border-radius: 7px }

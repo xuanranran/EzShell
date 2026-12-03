@@ -26,7 +26,7 @@ export class RemoteFileEdits {
     if (!file.editId) return file
     const current = this.documents.get(session)?.get(file.editId)
     if (!current) throw new Error('编辑会话已结束，请重新打开文件。')
-    return { ...file, path: current.path, target: current.target }
+    return { ...file, path: current.path, target: current.target, format: current.format }
   }
 
   saved(session: string, file: FileEdit) {

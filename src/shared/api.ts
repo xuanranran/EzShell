@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { RemotePathChange } from './remote-paths'
+import type { TextEncoding, TextFormat } from './text-editing'
 import type { GitHubSyncResolution, GitHubSyncView, SyncPreferences } from './github-sync'
 
 export const localShellSchema = z.enum(['default', 'powershell', 'pwsh', 'cmd', 'wsl', 'git-bash', 'bash', 'zsh', 'fish', 'sh'])
@@ -94,7 +95,7 @@ export type NetworkMenuAction = 'ip' | 'port' | 'trace'
 export type TabMenuAction = 'duplicate' | 'connect' | 'connectAll' | 'disconnect' | 'close' | 'closeOthers' | 'closeAll'
 export type TerminalMenuAction = 'copy' | 'paste' | 'pasteSelection' | 'find' | 'clear' | 'reconnect'
 export type Directory = { path: string; entries: FileEntry[] }
-export type FileEdit = { path: string; target?: string; text: string; version: string; editId?: string }
+export type FileEdit = { path: string; target?: string; text: string; version: string; editId?: string; format?: TextFormat }
 export type Transfer = { id: string; name: string; sessionId: string; direction: 'upload' | 'download'; destination?: string;
   status: 'running' | 'done' | 'error'; bytes: number; total: number; error?: string }
 export type Forward = { id: string; address: string; port: number; target: string; targetPort: number }
@@ -129,10 +130,11 @@ export type NetworkEndpoint = { key: string; pid: string; name: string; host?: s
 export type DiagnosticSection = { kind?: 'endpoints'; title: string; text?: string; columns?: string[]; rows?: string[][]; endpoints?: NetworkEndpoint[] }
 export type HostRegistration = { address: string; fields: [string, string][]; notice?: string }
 export type AppUpdate = { version: string; installer: string }
-export type EditorDocument = Pick<FileEdit, 'path' | 'text'>
+export type EditorDocument = Pick<FileEdit, 'path' | 'text' | 'format'>
 export type EditorApi = {
   platform: NodeJS.Platform
   document(): Promise<EditorDocument>
+  reopen(encoding: TextEncoding | 'auto'): Promise<EditorDocument | null>
   onPathChanged(listener: (path: string) => void): () => void
   save(text: string): Promise<void>
   setDirty(dirty: boolean): void

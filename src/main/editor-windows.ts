@@ -5,7 +5,7 @@ import { z } from 'zod'
 import type { FileEdit } from '../shared/api'
 import { rendererSource } from './renderer-source'
 import type { Sessions } from './sessions'
-import { editableTextLimit, editableTextSizeMessage } from '../shared/text-editing'
+import { editableTextLimit, editableTextSizeMessage, textEncodings } from '../shared/text-editing'
 
 const editorPage = path.join(__dirname, '../renderer/editor.html')
 const isEditorPage = rendererSource(editorPage)
@@ -29,7 +29,28 @@ export class EditorWindows {
     })
     ipcMain.handle('editor:document', event => {
       const { file } = this.authorize(event)
-      return { path: file.path, text: file.text }
+      return { path: file.path, text: file.text, format: file.format }
+    })
+    ipcMain.handle('editor:reopen', async (event, value: unknown) => {
+      const editor = this.authorize(event)
+      const encoding = z.union([z.literal('auto'), z.enum(textEncodings)]).parse(value)
+      if (editor.saving) throw new Error('请等待当前编辑操作完成。')
+      editor.saving = true
+      try {
+        if (editor.dirty) {
+          const { response } = await dialog.showMessageBox(editor.window, {
+            type: 'warning', title: uiText('重新打开文件'), message: uiText('切换读取编码会放弃未保存的修改。'),
+            buttons: [uiText('继续编辑'), uiText('放弃修改并重新打开')], defaultId: 0, cancelId: 0,
+          })
+          if (response !== 1) return null
+        }
+        const file = await connections.readFile(editor.session, editor.file.path, encoding === 'auto' ? undefined : encoding)
+        if (editor.window.isDestroyed()) { connections.releaseFile(editor.session, file); return null }
+        connections.releaseFile(editor.session, editor.file)
+        editor.file = file
+        editor.dirty = false
+        return { path: file.path, text: file.text, format: file.format }
+      } finally { editor.saving = false }
     })
     ipcMain.handle('editor:save', async (event, text: unknown) => {
       const editor = this.authorize(event)

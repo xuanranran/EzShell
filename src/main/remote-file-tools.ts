@@ -8,7 +8,7 @@ import type { FileEdit, FileEntry, FileMenuAction, FileOpenPreferences, NetworkM
 import type { Sessions } from './sessions'
 import { writeAtomic } from './store'
 import { editableTextLimit, editableTextSizeMessage } from '../shared/text-editing'
-import { decodeEditableText } from './editable-text'
+import { encodeEditableText, readEditableText } from './editable-text'
 
 export function fileMenu(window: BrowserWindow, kind?: FileEntry['kind'], tree = false, preferences: FileOpenPreferences = { mode: 'text', editor: 'builtIn' },
   selection: { count: number; exportable: boolean; paste: boolean; permissions?: boolean } = { count: kind ? 1 : 0, exportable: kind === 'file', paste: false }) {
@@ -150,7 +150,7 @@ export class RemoteFileTools {
         return null
       }
       const file = editing = await this.sessions.readFile(id, remote)
-      await writeFile(local, file.text, { mode: 0o600, flag: 'wx' })
+      await writeFile(local, encodeEditableText(file.text, file.path, file.format), { mode: 0o600, flag: 'wx' })
       const child = spawn(editor, [local], { stdio: 'ignore', detached: true, windowsHide: false })
       await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject) })
       child.unref()
@@ -180,7 +180,7 @@ export class RemoteFileTools {
         }
         const content = buffer.subarray(0, length)
         if (length > limit) throw new Error(editableTextSizeMessage(draft.file.path))
-        const text = decodeEditableText(content, draft.file.path)
+        const text = readEditableText(content, draft.file.path, draft.file.format?.encoding).text
         if (text !== draft.file.text) await this.sessions.writeFile(draft.session, { ...draft.file, text })
       } finally { await descriptor.close() }
     }
