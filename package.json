@@ -1,7 +1,7 @@
 {
   "name": "ezshell",
   "productName": "EzShell",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "description": "Local-first desktop workbench for SSH, terminal sessions and SFTP.",
   "author": "EzShell contributors",
   "repository": "github:xuanranran/EzShell",
