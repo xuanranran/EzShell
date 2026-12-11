@@ -26,7 +26,7 @@ import { GitHubSync, githubAppSlug, githubClientId } from './github-sync'
 import { githubPersonalToken } from './github-sync-api'
 import { syncPreferencesSchema } from './sync-snapshot'
 import { canonical } from './sync-vault'
-import { setLanguage } from '../shared/i18n'
+import { normalizeLanguage, setLanguage } from '../shared/i18n'
 
 const rendererPath = path.join(__dirname, '../renderer/index.html')
 const isRendererUrl = rendererSource(rendererPath)
@@ -99,7 +99,7 @@ async function start() {
   const store = new Store(path.join(app.getPath('userData'), 'workspace.json'))
   await store.load()
   const uiPreferencesFile=path.join(app.getPath('userData'),'ui-preferences.json')
-  const uiPreferencesSchema=z.object({appearance:z.enum(['auto','light','dark']),language:z.enum(['zh-CN','zh-Hant','yue-Hant-HK','en','ja','ko','fr','de','es','ru'])}).strict()
+  const uiPreferencesSchema=z.object({appearance:z.enum(['auto','light','dark']),language:z.enum(['zh-CN','zh-TW','zh-HK','zh-Hant','yue-Hant-HK','en','ja','ko','fr','de','es','ru']).transform(value=>normalizeLanguage(value)!)}).strict()
   let uiPreferences:z.infer<typeof uiPreferencesSchema>={appearance:'auto',language:'zh-CN'}
   try {if((await stat(uiPreferencesFile)).size<=2048)uiPreferences=uiPreferencesSchema.parse(JSON.parse(await readFile(uiPreferencesFile,'utf8')))}catch{ /* New or invalid settings use automatic appearance and Chinese. */ }
   nativeTheme.themeSource=uiPreferences.appearance==='auto'?'system':uiPreferences.appearance
