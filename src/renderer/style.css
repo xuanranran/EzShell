@@ -653,6 +653,8 @@ h1, h2, p { margin: 0 }
 .ssh-advanced[open] summary { margin-bottom: 10px }
 .ssh-host-dialog .dialog-actions { position: relative; z-index: 1; flex-shrink: 0; margin: 0; padding: 12px 20px; border-top: 1px solid var(--tone-ffffff0a,#ffffff0a); background: var(--surface) }
 .ssh-host-dialog .dialog-actions button { min-height: 32px }
+.termius-host-editor .termius-edit-summary, .termius-host-editor .ssh-host-body > .field-error,
+.termius-host-editor .termius-action { margin: 12px 20px; overflow-wrap: anywhere }
 @media (max-width: 440px) {
   .ssh-host-dialog .modal-title { padding-inline: 14px }
   .ssh-host-fields { padding-inline: 14px }

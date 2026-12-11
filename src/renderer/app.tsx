@@ -8,7 +8,7 @@ import { Inspector } from './inspector'
 import { DiagnosticView, HostMonitor, diagnosticTitles, type DiagnosticPane } from './host-monitor'
 import { UpdateNotes } from './update-notes'
 import { ResourcesDialog } from './resources'
-import { TermiusDialog, type TermiusTransfer } from './termius'
+import { TermiusDialog, TermiusHostEditor, type TermiusTransfer } from './termius'
 import { GitHubSyncDialog, useGitHubSyncPreferences } from './github-sync'
 import { CloudSyncDialog, FinalShellDialog } from './cloud-sync'
 import { ConnectionManager, QuickConnect, type ConnectionClipboard, type QuickConnection } from './connections'
@@ -29,6 +29,7 @@ type DialogState = (
   | { kind: 'githubSync' }
   | { kind: 'sync' }
   | { kind: 'termius'; transfer?: TermiusTransfer; clipboard?: ConnectionClipboard }
+  | { kind: 'termiusHost'; id: string; email: string }
   | { kind: 'import' | 'importText'; group?: string }
   | { kind: 'connections' }
   | { kind: 'shortcuts' }
@@ -666,10 +667,15 @@ export function App() {
       onChanged={refresh} onTrace={host => setDialog({ kind: 'trace', host, fromManager: true })}
       onLocal={(host, keepOpen) => connect(host, keepOpen, undefined, true)}
       onTermius={connectTermius} onVault={() => setDialog({ kind: 'termius', fromManager: true })}
+      onTermiusEdit={host => { if (termius?.email) setDialog({ kind: 'termiusHost', id: host.id, email: termius.email, fromManager: true }) }}
       onTermiusTransfer={(transfer, clipboard) => setDialog({ kind: 'termius', transfer, clipboard, fromManager: true })} />}
     {dialog?.kind === 'host' && <HostDialog host={dialog.host} group={dialog.group} hosts={workspace.hosts} resources={resources} onClose={returnToManager}
       onDelete={host => setDialog({ kind: 'delete', host, fromManager: dialog.fromManager })} onSave={async (host, secret) => {
         await api().saveHost(host, secret); await refresh(); returnToManager()
+      }} />}
+    {dialog?.kind === 'termiusHost' && <TermiusHostEditor key={dialog.email + ':' + dialog.id} id={dialog.id} email={dialog.email}
+      onClose={returnToManager} onSaved={view => {
+        setTermius(view); setNotice({ type: 'success', text: '连接已保存并同步到 Termius。' }); returnToManager()
       }} />}
     {dialog?.kind === 'auth' && <AuthDialog host={dialog.host} onClose={returnToManager}
       allowSaved={!!dialog.replace && isTerminal(dialog.replace) && !dialog.replace.needsCredential}

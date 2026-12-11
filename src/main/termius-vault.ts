@@ -1,6 +1,6 @@
 import { createHash, randomInt } from 'node:crypto'
 import { utils } from 'ssh2'
-import { connectionIdentity, type TermiusHostInput, type TermiusItemKind, type TermiusView } from '../shared/api'
+import { connectionIdentity, type TermiusHostEdit, type TermiusHostInput, type TermiusHostUpdate, type TermiusItemKind, type TermiusView } from '../shared/api'
 import { openTermius, resumeTermius, termiusSessionRejected, type TermiusConnection, type TermiusLogin, type TermiusResume, type WireObject } from './termius-api'
 
 const encryptedFields = {
@@ -14,7 +14,8 @@ const encryptedFields = {
 } as const
 type Collection = keyof typeof encryptedFields
 type CloudId = string | number
-type Entry = WireObject & { id: CloudId }
+const wireRecord = Symbol('wireRecord')
+type Entry = WireObject & { id: CloudId; [wireRecord]?: WireObject }
 type Snapshot = { [Key in Collection]: Map<string, Entry> }
 export type CloudKey = { name: string; privateKey: string; publicKey?: string; passphrase?: string }
 export type CloudFingerprint = { hosts: string; key: string; fingerprint?: string }
@@ -52,7 +53,22 @@ export function hostFingerprint(publicKey?: string) {
 }
 
 function revision(entry: Entry) {
-  return createHash('sha256').update(JSON.stringify(entry)).digest('hex')
+  const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(canonical) : object(value)
+    ? Object.fromEntries(Object.entries(value as WireObject).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => [key, canonical(item)])) : value
+  return createHash('sha256').update(JSON.stringify(canonical(entry))).digest('hex')
+}
+
+function hostRecords(snapshot: Snapshot, row: Entry) {
+  const config = entryFrom(snapshot, 'sshconfig_set', row.ssh_config)
+  const links = config ? [...snapshot.sshconfigidentity_set.values()].filter(item => String(remoteId(item.ssh_config)) === String(config.id)) : []
+  const identity = entryFrom(snapshot, 'identity_set', links[0]?.identity ?? config?.identity)
+  return { config, links, identity }
+}
+
+function hostRevision(snapshot: Snapshot, row: Entry) {
+  const { config, links, identity } = hostRecords(snapshot, row)
+  return revision({ id: row.id, host: row, config, links, identity, group: groupName(snapshot, row.group),
+    key: entryFrom(snapshot, 'sshkeycrypt_set', identity?.ssh_key) })
 }
 
 function groupName(snapshot: Snapshot, value: unknown) {
@@ -68,16 +84,14 @@ function groupName(snapshot: Snapshot, value: unknown) {
 }
 
 function sshHost(snapshot: Snapshot, row: Entry) {
-  const config = entryFrom(snapshot, 'sshconfig_set', row.ssh_config)
+  const { config, identity } = hostRecords(snapshot, row)
   if (!config || typeof row.address !== 'string' || !row.address) return undefined
-  const identityLink = [...snapshot.sshconfigidentity_set.values()].find(item => String(remoteId(item.ssh_config)) === String(config.id))
-  const identity = entryFrom(snapshot, 'identity_set', identityLink?.identity ?? config.identity)
   const port = Number(config.port || 22)
   if (!Number.isInteger(port) || port < 1 || port > 65535) return undefined
   return {
     id: String(row.id), host: row.address, name: string(row.label) || row.address, port,
     username: string(identity?.username) || '', group: groupName(snapshot, row.group),
-    revision: revision(row), password: string(identity?.password), key: remoteId(identity?.ssh_key),
+    revision: hostRevision(snapshot, row), password: string(identity?.password), key: remoteId(identity?.ssh_key),
   }
 }
 
@@ -221,6 +235,153 @@ export class TermiusVault {
       .flatMap(item => item.fingerprint ? [item.fingerprint] : [])
   }
 
+  editHost(id: string, expectedEmail: string): Promise<TermiusHostEdit> {
+    const account = this.accountId
+    return this.run(async () => {
+      try {
+        this.checkEditorAccount(account, expectedEmail)
+        await this.sync(true)
+        const row = this.data.host_set.get(id)
+        const host = row && sshHost(this.data, row)
+        if (!host) throw new Error('Termius 连接不存在或不使用 SSH。')
+        const { password, key, ...display } = host
+        return { host: display, email: this.accountEmail!, hasPassword: !!password,
+          key: key == null ? undefined : String(key), keys: this.view().keys,
+          groups: [...new Set([...this.data.group_set.values()].map(row => groupName(this.data, row.id)))].filter(Boolean).sort() }
+      } catch (error) {
+        if (await this.expire(error)) throw new Error('Termius 会话已过期，请重新登录。')
+        throw error
+      }
+    })
+  }
+
+  updateHost(input: TermiusHostUpdate) {
+    const account = this.accountId
+    return this.run(async () => {
+      try {
+        this.checkEditorAccount(account, input.email)
+        await this.sync(true)
+        const row = this.data.host_set.get(input.id)
+        const host = row && sshHost(this.data, row)
+        if (!row || !host) throw new Error('此 Termius 连接已不存在，请刷新后确认。')
+        if (input.revision !== host.revision) throw new Error('该 Termius 连接或关联凭据已被别处修改，请重新读取后再编辑。')
+        const { config, links, identity } = hostRecords(this.data, row)
+        if (!config) throw new Error('Termius 连接不存在或不使用 SSH。')
+        const groupPath = input.group.split(' / ').map(part => part.trim()).filter(Boolean).join(' / ')
+        if (input.authentication.mode === 'keep' && input.name === host.name && input.host === host.host &&
+            input.port === host.port && input.username === host.username && groupPath === host.group) return this.view()
+        const draft: WireObject = {}
+        const make = this.writeWith(draft)
+        let group: CloudId | null = remoteId(row.group) ?? null
+        if (groupPath !== host.group) {
+          group = null
+          const groups = new Map([...this.data.group_set.values()].map(row => [groupName(this.data, row.id), row.id]))
+          let name = ''
+          for (const label of groupPath.split(' / ').filter(Boolean)) {
+            name = name ? name + ' / ' + label : label
+            group = groups.get(name) ?? make('group_set', { label }, { parent_group: group, ssh_config: null, telnet_config: null })
+          }
+        }
+        let configId: CloudId = config.id
+        const authentication = input.authentication
+        const changeIdentity = authentication.mode !== 'keep' || input.username !== host.username
+        if (changeIdentity || input.port !== host.port) {
+          // Configurations and identities may be used by other hosts or groups.
+          // Copy on write keeps their credentials and advanced settings untouched.
+          let identityId = identity?.id
+          if (changeIdentity) {
+            const parts = identity ? this.recordParts('identity_set', identity) : { fields: { is_visible: false }, relations: {} }
+            const fields: WireObject = { ...parts.fields, username: input.username, is_visible: false }
+            const relations: WireObject = { ...parts.relations }
+            if (authentication.mode !== 'keep') {
+              fields.password = authentication.mode === 'password' ? authentication.password : ''
+              const key = authentication.mode === 'key' ? this.data.sshkeycrypt_set.get(authentication.key) : undefined
+              if (authentication.mode === 'key' && !key) throw new Error('Termius Vault 中的密钥已不存在。')
+              relations.ssh_key = key?.id ?? null
+            }
+            identityId = make('identity_set', fields, relations)
+          }
+          const parts = this.recordParts('sshconfig_set', config)
+          const relations = { ...parts.relations }
+          if (identityId !== undefined && (!links.length || 'identity' in relations)) relations.identity = identityId
+          configId = make('sshconfig_set', { ...parts.fields, port: input.port }, relations)
+          for (const [index, link] of links.entries()) {
+            const copied = this.recordParts('sshconfigidentity_set', link)
+            make('sshconfigidentity_set', copied.fields, { ...copied.relations, ssh_config: configId,
+              ...(index === 0 && identityId !== undefined ? { identity: identityId } : {}) })
+          }
+          if (!links.length && identityId !== undefined) make('sshconfigidentity_set', {}, { ssh_config: configId, identity: identityId })
+        }
+        this.writeExisting(draft, 'host_set', row, { label: input.name, address: input.host }, { group, ssh_config: configId })
+        const matches = () => {
+          const current = this.data.host_set.get(input.id)
+          const saved = current && sshHost(this.data, current)
+          if (!saved || saved.name !== input.name || saved.host !== input.host || saved.port !== input.port ||
+              saved.username !== input.username || saved.group !== groupPath) return false
+          if (authentication.mode === 'password') return saved.password === authentication.password && saved.key == null
+          if (authentication.mode === 'key') return String(saved.key) === authentication.key && !saved.password
+          if (authentication.mode === 'agent') return saved.key == null && !saved.password
+          return saved.password === host.password && saved.key === host.key
+        }
+        let pushFailure: unknown
+        try { await this.requireConnection().push({ last_synced: this.cursor, delete_sets: {}, ...draft }) }
+        catch (error) {
+          if (termiusSessionRejected(error)) throw error
+          pushFailure = error
+        }
+        try { await this.sync(true) }
+        catch (error) {
+          if (termiusSessionRejected(error)) throw error
+          throw new Error('Termius 保存结果暂无法确认，请保留修改并重新读取云端状态后核对，勿重复提交。')
+        }
+        if (!matches()) {
+          if (pushFailure) throw new Error('Termius 同步未确认成功，修改仍保留在编辑窗口，请重新读取云端状态后核对。')
+          throw new Error('Termius 返回的连接与本次修改不一致，请重新读取后核对。')
+        }
+        return this.view()
+      } catch (error) {
+        if (await this.expire(error)) throw new Error('Termius 会话已过期，请重新登录。')
+        throw error
+      }
+    })
+  }
+
+  private checkEditorAccount(account: string | undefined, email: string) {
+    this.requireAccount(account)
+    if (this.accountEmail?.toLowerCase() !== email.toLowerCase()) throw new Error('Termius 登录账号已变化，请确认后重试。')
+  }
+
+  private recordParts(set: Collection, entry: Entry) {
+    const connection = this.requireConnection()
+    const wire = entry[wireRecord] ?? entry
+    const metadata = new Set(['id', 'local_id', 'created_at', 'updated_at', 'is_shared', 'encrypted_with', 'content'])
+    if (typeof wire.content === 'string') {
+      const fields = object(JSON.parse(connection.decrypt(wire.content, false)))
+      if (!fields) throw new Error('Termius Vault 返回了未知的记录格式。')
+      const relations = Object.fromEntries(Object.entries(wire).filter(([key]) => !metadata.has(key)))
+      return { fields, relations }
+    }
+    const relationKeys = new Set(['group', 'parent_group', 'ssh_config', 'telnet_config', 'identity', 'ssh_key', 'proxy', 'jump_host', 'gateway'])
+    const relations = Object.fromEntries(Object.entries(wire).filter(([key]) => !metadata.has(key) && relationKeys.has(key)))
+    const fields = Object.fromEntries(Object.entries(entry).filter(([key]) => !metadata.has(key) && !relationKeys.has(key)))
+    return { fields, relations }
+  }
+
+  private writeExisting(draft: WireObject, set: Collection, entry: Entry, fields: WireObject, relations: WireObject) {
+    const connection = this.requireConnection()
+    const wire = entry[wireRecord] ?? entry
+    const original = this.recordParts(set, entry)
+    let updated: WireObject
+    if (typeof wire.content === 'string') {
+      updated = { ...wire, ...relations, content: connection.encrypt(JSON.stringify({ ...original.fields, ...fields }), false) }
+    } else {
+      const encrypted = Object.fromEntries(Object.entries(fields).map(([key, value]) => [key,
+        typeof value === 'string' && (encryptedFields[set] as readonly string[]).includes(key) ? connection.encrypt(value, true) : value]))
+      updated = { ...wire, ...encrypted, ...relations }
+    }
+    draft[set] = [updated]
+  }
+
   saveHost(input: TermiusHostInput, material?: CloudKey, accountId = this.accountId, skipExisting = false) {
     return this.run(async () => {
       this.requireAccount(accountId)
@@ -287,11 +448,12 @@ export class TermiusVault {
       const set = collectionFor[kind]
       const before = this.data[set].get(id)
       if (!before) throw new Error('此 Termius 条目已经不存在。')
-      const check = expectedRevision ?? revision(before)
+      const itemRevision = (entry: Entry) => kind === 'host' ? hostRevision(this.data, entry) : revision(entry)
+      const check = expectedRevision ?? itemRevision(before)
       await this.sync(true)
       const current = this.data[set].get(id)
       if (!current) return this.view()
-      if (check !== revision(current)) throw new Error('该云端条目已被别处修改。请刷新后再次确认。')
+      if (check !== itemRevision(current)) throw new Error('该云端条目已被别处修改。请刷新后再次确认。')
       await this.requireConnection().push({ last_synced: this.cursor, delete_sets: { [set]: [current.id] } })
       await this.sync(true)
       if (this.data[set].has(id)) throw new Error('Termius 尚未确认删除，请刷新核对。')
@@ -355,7 +517,7 @@ export class TermiusVault {
           fields = decoded
         } else fields = Object.fromEntries(encryptedFields[set].flatMap(key => typeof row[key] === 'string'
           ? [[key, row[key] ? connection.decrypt(row[key], true) : row[key]]] : []))
-        data[set].set(String(id), { ...row, ...fields, id })
+        data[set].set(String(id), { ...row, ...fields, id, [wireRecord]: row })
       }
       const removed = deleted?.[set]
       if (Array.isArray(removed)) for (const id of removed) data[set].delete(String(remoteId(id)))

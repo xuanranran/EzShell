@@ -60,6 +60,18 @@ export const termiusHostInput = hostSchema.pick({ name: true, host: true, port: 
 })
 export type TermiusHostInput = z.infer<typeof termiusHostInput>
 export type TermiusHost = { id: string; name: string; host: string; port: number; username: string; group: string; revision: string }
+export const termiusHostUpdate = termiusHostInput.omit({ password: true, key: true }).extend({
+  id: z.string().min(1).max(80), revision: z.string().regex(/^[a-f0-9]{64}$/), email: z.email().max(254),
+  authentication: z.discriminatedUnion('mode', [
+    z.object({ mode: z.literal('keep') }),
+    z.object({ mode: z.literal('password'), password: z.string().min(1).max(4096) }),
+    z.object({ mode: z.literal('key'), key: z.string().min(1).max(80) }),
+    z.object({ mode: z.literal('agent') }),
+  ]),
+})
+export type TermiusHostUpdate = z.infer<typeof termiusHostUpdate>
+export type TermiusHostEdit = { host: TermiusHost; email: string; hasPassword: boolean; key?: string;
+  groups: string[]; keys: TermiusView['keys'] }
 export type TermiusItemKind = 'host' | 'key' | 'fingerprint'
 export type TermiusView = { email?: string; refreshed?: number; error?: string; hosts: TermiusHost[];
   keys: { id: string; name: string; fingerprint?: string }[]; fingerprints: { id: string; hosts: string; fingerprint?: string }[] }
@@ -202,6 +214,8 @@ export interface DesktopApi {
   termiusLogout(): Promise<void>
   termiusRefresh(): Promise<TermiusView>
   termiusSave(input: TermiusHostInput): Promise<TermiusView>
+  termiusEdit(id: string, expectedEmail: string): Promise<TermiusHostEdit>
+  termiusUpdate(input: TermiusHostUpdate): Promise<TermiusView>
   termiusRemove(kind: TermiusItemKind, id: string, revision?: string): Promise<TermiusView>
   termiusCopyIn(kind: TermiusItemKind, id: string, passphrase?: string, expectedEmail?: string): Promise<TermiusView>
   termiusCopyOut(kind: TermiusItemKind, id: string, destination?: string, expectedEmail?: string): Promise<void>

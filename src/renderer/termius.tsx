@@ -1,7 +1,7 @@
 import { t as uiText,useLocale as useUiLanguage } from './ui-preferences';
-import { useEffect, useState } from 'react'
-import { ArrowDownToLine, CloudUpload, LogOut, Plus, RefreshCw, Trash2 } from 'lucide-react'
-import type { Host, LibraryItem, Resources, TermiusHost, TermiusHostInput, TermiusItemKind, TermiusView } from '../shared/api'
+import { useEffect, useRef, useState } from 'react'
+import { ArrowDownToLine, CloudUpload, LogOut, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import type { Host, LibraryItem, Resources, TermiusHost, TermiusHostEdit, TermiusHostInput, TermiusHostUpdate, TermiusItemKind, TermiusView } from '../shared/api'
 import { Modal } from './app'
 import { cleanError } from './terminal'
 
@@ -34,6 +34,7 @@ export function TermiusDialog({ hosts, resources, transfer, onTransferred, onClo
   const [keyPassphrase, setKeyPassphrase] = useState('')
   const [localFingerprints, setLocalFingerprints] = useState<{ id: string; label: string }[]>([])
   const [confirm, setConfirm] = useState<Selection>()
+  const [editing, setEditing] = useState<{ id: string; email: string }>()
   useEffect(() => {
     let active = true
     const unlisten = api().onTermius(setView)
@@ -63,7 +64,7 @@ export function TermiusDialog({ hosts, resources, transfer, onTransferred, onClo
   </span>
 
   const transferTitle = transfer?.direction === 'to' ? '复制到 Termius' : '从 Termius 导入'
-  return <Modal title={view.email ? transfer ? transferTitle : uiText("Termius · 个人 Vault") : uiText("登录 Termius")}
+  return <><Modal title={view.email ? transfer ? transferTitle : uiText("Termius · 个人 Vault") : uiText("登录 Termius")}
     onClose={() => { if (!busy || !transfer) onClose() }} wide={!!view.email && !transfer}>
     {!loaded ? <p className="muted">{uiText("正在读取 Termius 状态…")}</p> : !view.email ? <form onSubmit={event => {
         event.preventDefault()
@@ -146,6 +147,8 @@ export function TermiusDialog({ hosts, resources, transfer, onTransferred, onClo
         {kind === 'host' && view.hosts.map(host => <div key={host.id} className="termius-row">
           <div><strong>{host.name}</strong><small>{host.group && host.group + ' · '}{host.username && host.username + '@'}{host.host}:{host.port}</small></div>
           {onConnect && host.username && <button className="muted-button" onClick={() => onConnect(host)}>{uiText("连接")}</button>}
+          <button className="icon-button" title={uiText('编辑连接')} aria-label={uiText('编辑 {0}', [host.name])} disabled={busy}
+            onClick={() => setEditing({ id: host.id, email: view.email! })}><Pencil size={15} /></button>
           {selectionActions({ kind, id: host.id, label: host.name, revision: host.revision })}
         </div>)}
         {kind === 'key' && view.keys.map(key => <div key={key.id} className="termius-row">
@@ -161,6 +164,120 @@ export function TermiusDialog({ hosts, resources, transfer, onTransferred, onClo
       </div>
     </>}
     {message && <p className="muted" role="status">{message}</p>}
+  </Modal>
+    {editing && <TermiusHostEditor key={editing.email + ':' + editing.id} id={editing.id} email={editing.email}
+      onClose={() => setEditing(undefined)} onSaved={next => {
+        setView(next); setEditing(undefined); setMessage('连接已保存并同步到 Termius。')
+      }} />}
+  </>
+}
+
+export function TermiusHostEditor({ id, email, onClose, onSaved }: {
+  id: string; email: string; onClose(): void; onSaved(view: TermiusView): void
+}) {
+  useUiLanguage()
+  const [document, setDocument] = useState<TermiusHostEdit>()
+  const [draft, setDraft] = useState<TermiusHostUpdate>()
+  const [mode, setMode] = useState<TermiusHostUpdate['authentication']['mode']>('keep')
+  const [password, setPassword] = useState('')
+  const [key, setKey] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [discard, setDiscard] = useState<'close' | 'reload'>()
+  const [validAccount, setValidAccount] = useState(true)
+  const inFlight = useRef(false)
+  const active = useRef(true)
+  const dirty = !!draft && !!document && (mode !== 'keep' || (['name', 'host', 'port', 'username', 'group'] as const)
+    .some(field => draft[field] !== document.host[field]))
+  async function read() {
+    if (inFlight.current) return
+    inFlight.current = true
+    setLoading(true); setError(''); setDiscard(undefined)
+    try {
+      const next = await api().termiusEdit(id, email)
+      if (!active.current) return
+      setDocument(next); setDraft({ ...next.host, email: next.email, authentication: { mode: 'keep' } })
+      setPassword(''); setKey(next.key ?? ''); setMode('keep'); setValidAccount(true)
+    } catch (error) { if (active.current) setError(cleanError(error)) }
+    finally { inFlight.current = false; if (active.current) setLoading(false) }
+  }
+  useEffect(() => {
+    active.current = true
+    void read()
+    const unsubscribe = api().onTermius(view => setValidAccount(view.email?.toLowerCase() === email.toLowerCase()))
+    return () => { active.current = false; unsubscribe() }
+  }, [id, email])
+  function request(action: 'close' | 'reload') {
+    if (inFlight.current) return
+    if (dirty) setDiscard(action)
+    else if (action === 'close') onClose()
+    else void read()
+  }
+  const field = <K extends 'name' | 'host' | 'port' | 'username' | 'group',>(name: K, value: TermiusHostUpdate[K]) =>
+    setDraft(current => current && { ...current, [name]: value })
+  async function save() {
+    if (!draft || inFlight.current || !validAccount) return
+    inFlight.current = true; setSaving(true); setError('')
+    const authentication: TermiusHostUpdate['authentication'] = mode === 'password' ? { mode, password } :
+      mode === 'key' ? { mode, key } : { mode }
+    try {
+      const next = await api().termiusUpdate({ ...draft, authentication })
+      setPassword('')
+      onSaved(next)
+    } catch (error) { if (active.current) setError(cleanError(error)) }
+    finally { inFlight.current = false; if (active.current) setSaving(false) }
+  }
+  return <Modal title={uiText('编辑 Termius 连接')} className="ssh-host-dialog termius-host-editor" busy={saving || loading} onClose={() => request('close')}>
+    <form onSubmit={event => { event.preventDefault(); void save() }}>
+      <div className="ssh-host-body">
+        <p className="muted termius-edit-summary">{email}<br />{uiText('保存后同步到 Termius，同账号其他设备刷新后可见。')}</p>
+        {loading && <p role="status" className="muted termius-edit-summary">{uiText('正在读取 Termius 状态…')}</p>}
+        {!validAccount && <p className="field-error" role="alert">{uiText('Termius 登录账号已变化，请确认后重试。')}</p>}
+        {draft && <fieldset className="ssh-host-fields" disabled={loading || saving || !validAccount || !!discard}>
+          <section className="ssh-form-section">
+            <h3>{uiText('连接信息')}</h3>
+            <div className="ssh-name-row">
+              <label>{uiText('名称')}<input data-initial-focus required maxLength={160} value={draft.name} onChange={event => field('name', event.target.value)} /></label>
+              <label>{uiText('分组')}<input list="termius-edit-groups" maxLength={160} value={draft.group} onChange={event => field('group', event.target.value)} placeholder={uiText('默认文件夹')} /></label>
+              <datalist id="termius-edit-groups">{document?.groups.map(group => <option key={group} value={group} />)}</datalist>
+            </div>
+            <div className="ssh-address-row">
+              <label>{uiText('主机')}<input required maxLength={253} value={draft.host} spellCheck={false} onChange={event => field('host', event.target.value)} /></label>
+              <label>{uiText('端口')}<input required type="number" min={1} max={65535} value={draft.port || ''} onChange={event => field('port', Number(event.target.value))} /></label>
+            </div>
+          </section>
+          <section className="ssh-form-section">
+            <h3>{uiText('身份认证')}</h3>
+            <div className="ssh-auth-grid">
+              <label>{uiText('用户名')}<input required maxLength={160} value={draft.username} onChange={event => field('username', event.target.value)} autoComplete="off" /></label>
+              <label>{uiText('认证方式')}<select aria-label={uiText('认证方式')} value={mode} onChange={event => { setMode(event.target.value as typeof mode); setPassword('') }}>
+                <option value="keep">{uiText('保留原认证')}</option><option value="password">{uiText('密码')}</option>
+                <option value="key">{uiText('私钥')}</option><option value="agent">SSH Agent</option>
+              </select></label>
+              {mode === 'password' && <label className="wide-field">{uiText('SSH 密码')}<input required type="password" autoComplete="new-password" maxLength={4096}
+                value={password} onChange={event => setPassword(event.target.value)} /></label>}
+              {mode === 'key' && <label className="wide-field">{uiText('SSH 密钥')}<select aria-label={uiText('SSH 密钥')} required value={key} onChange={event => setKey(event.target.value)}>
+                <option value="">{uiText('请选择')}</option>{document?.keys.map(key => <option key={key.id} value={key.id}>{key.name}</option>)}
+              </select></label>}
+            </div>
+            <p className="ssh-form-help">{mode === 'keep' ? uiText('保留云端已有密码和密钥，不回显密码。') :
+              mode === 'agent' ? uiText('仅此连接移除已保存的密码和密钥，连接时使用本机 SSH Agent。') : uiText('凭据将加密同步到 Termius 个人 Vault。')}</p>
+          </section>
+        </fieldset>}
+        {error && <p className="field-error" role="alert">{uiText(error)}</p>}
+        {discard && <div className="termius-action" role="alert">
+          <p>{uiText('连接有未保存的修改，是否放弃？')}</p>
+          <div className="dialog-actions"><button type="button" className="muted-button" onClick={() => setDiscard(undefined)}>{uiText('继续编辑')}</button>
+            <button type="button" className="danger-button" onClick={() => { if (discard === 'close') onClose(); else void read() }}>{uiText('放弃修改')}</button></div>
+        </div>}
+      </div>
+      <div className="dialog-actions">
+        <button type="button" className="text-button" disabled={saving || loading || !!discard} onClick={() => request('reload')}><RefreshCw size={14} />{uiText('重新读取')}</button>
+        <button type="button" className="muted-button" disabled={saving || loading || !!discard} onClick={() => request('close')}>{uiText('取消')}</button>
+        <button type="submit" className="accent-button" disabled={!dirty || saving || loading || !validAccount || !!discard}>{saving ? uiText('正在同步…') : uiText('保存并同步')}</button>
+      </div>
+    </form>
   </Modal>
 }
 

@@ -4,7 +4,7 @@ import { mkdirSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { z } from 'zod'
-import { connectionIdentity, diagnosticSchema, fileKindSchema, fileOpenPreferencesSchema, permissionScopeSchema, finalShellCredentials, hostSchema, localShellSchema, proxySchema, quickSchema, secretSchema, termiusCredentials, termiusHostInput, type Secret, type Transfer } from '../shared/api'
+import { connectionIdentity, diagnosticSchema, fileKindSchema, fileOpenPreferencesSchema, permissionScopeSchema, finalShellCredentials, hostSchema, localShellSchema, proxySchema, quickSchema, secretSchema, termiusCredentials, termiusHostInput, termiusHostUpdate, type Secret, type Transfer } from '../shared/api'
 import { fileMenu, networkMenu, processMenu, RemoteFileTools, tabMenu, terminalMenu, transferMenu } from './remote-file-tools'
 import { FinalShellAccount } from './finalshell-account'
 import { findFinalShellThemes } from './finalshell-themes'
@@ -372,6 +372,8 @@ async function start() {
   handle('termiusLogout', empty, () => termius.logout())
   handle('termiusRefresh', empty, () => termius.refresh())
   handle('termiusSave', z.tuple([termiusHostInput]), input => termius.saveHost(input))
+  handle('termiusEdit', z.tuple([cloudId, termiusCredentials.shape.email]), (id, email) => termius.editHost(id, email))
+  handle('termiusUpdate', z.tuple([termiusHostUpdate]), input => termius.updateHost(input))
   handle('termiusRemove', z.tuple([cloudKind, cloudId, z.string().length(64).optional()]), (kind, id, revision) => termius.remove(kind, id, revision))
   handle('termiusLocalFingerprints', empty, () => store.hostKeyEndpoints().flatMap(id => {
     try { return [{ id, label: displayEndpoint(endpointSchema.parse(JSON.parse(id))) }] }

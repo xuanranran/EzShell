@@ -45,12 +45,13 @@ function localFolders(hosts: Host[], groups: string[]) {
 }
 
 export function ConnectionManager({ hosts, termius, sources, clip, pasting, onClip, onPaste, onClose, onNew, onImport, onImportSource,
-  onImportText, onLocal, onTermius, onTermiusTransfer, onVault, onEdit, onTrace, onChanged }: {
+  onImportText, onLocal, onTermius, onTermiusEdit, onTermiusTransfer, onVault, onEdit, onTrace, onChanged }: {
   hosts: Host[]; termius?: TermiusView; sources?: ImportSource[]; clip?: ConnectionClipboard; pasting: boolean
   onClip(value: ConnectionClipboard): void; onPaste(destination: string): Promise<{ library?: LibraryView; error?: string } | undefined>
   onClose(): void; onNew(group?: string): void; onImport(group: string): void; onImportText(group: string): void
   onImportSource(kind: 'folder' | 'backup', group: string, detectedPath?: string): Promise<ImportResult | null>
   onLocal(host: Host, keepOpen: boolean): void; onTermius(host: TermiusHost, keepOpen: boolean): void
+  onTermiusEdit(host: TermiusHost): void
   onTermiusTransfer(transfer: TermiusTransfer, clipboard?: ConnectionClipboard): void
   onVault(): void; onEdit(host: Host): void; onTrace(host: string): void; onChanged(): Promise<unknown>
 }) {
@@ -361,7 +362,7 @@ export function ConnectionManager({ hosts, termius, sources, clip, pasting, onCl
       {cloud && <section>
         {folderHeader('termius', 'Termius', 0, { kind: 'vault' }, onVault)}
         {expanded('termius') && (cloudHosts.length ? cloudHosts
-          .map(host => connectionRow(host, 'termius', 1, () => onTermius(host, !closeOnConnect))) :
+          .map(host => connectionRow(host, 'termius', 1, () => onTermius(host, !closeOnConnect), () => onTermiusEdit(host))) :
           <p className="manager-empty">{term ? uiText("没有匹配的 Termius 连接。") : uiText("此 Vault 暂无连接。")}</p>)}
       </section>}
       {local && showTrash && <section className="manager-trash">
@@ -394,6 +395,7 @@ export function ConnectionManager({ hosts, termius, sources, clip, pasting, onCl
           {target.kind === 'cloud' && termiusAccount && <>
             {cloudMenuHosts.length === 1 && <>
               {option('连接', () => onTermius(target.host, !closeOnConnect))}
+              {option('编辑', () => onTermiusEdit(cloudMenuHosts[0]))}
               <div role="separator" className="manager-menu-divider" />
             </>}
             {option('复制', () => onClip({ source: 'termius', account: termiusAccount,
