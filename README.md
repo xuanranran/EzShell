@@ -26,6 +26,7 @@ xattr -dr com.apple.quarantine "/Applications/EzShell.app" && open "/Application
 从 v0.5.5 起，Windows 安装版和 macOS 版启动时会检查正式版本。发现新版后会弹窗显示版本号和更新内容。点击「立即更新」即可下载、校验、安装并重启。也可以在「工作台设置 → 检查更新」手动检查。
 
 - Windows v0.5.4 及更早的安装版需先从 Releases 手动安装一次新版本。Windows 便携版也从 Releases 下载新版。
+- Windows 安装版在更新后重启时自动清理应用下载的安装包和安装程序缓存的副本。文件被占用时会短暂重试，仍无法删除的文件会在下次启动时再次清理。手动下载到其他目录的安装包会保留。
 - Mac 通过 Sparkle 完成应用内更新。已安装 v0.5.3 或 v0.5.4 的用户可以用原来的「打开 Mac 更新器」升级。用 Sparkle 完成的更新无需重复输入 `xattr` 命令。
 
 ## 主要功能

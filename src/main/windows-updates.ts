@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process'
 import { createHash, createPublicKey, verify } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { mkdir, rm, stat } from 'node:fs/promises'
+import { lstat, mkdir, rm, stat, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { ReadableStream } from 'node:stream/web'
+import { setTimeout as delay } from 'node:timers/promises'
 import { net } from 'electron'
 import { z } from 'zod'
 import type { AppUpdate } from '../shared/api'
@@ -24,7 +25,34 @@ const assetHosts = new Set(['release-assets.githubusercontent.com', 'objects.git
 type WindowsInstaller = { file: string; size: number; sha256: string }
 
 const cachedInstaller = (profile: string) => path.join(profile, 'app-update-cache', 'EzShell-update.exe')
-export const clearWindowsUpdate = (profile: string) => rm(cachedInstaller(profile), { force: true }).catch(() => {})
+
+async function removeCachedInstaller(file: string) {
+  // On restart Windows can still have the installer executable open.
+  for (const wait of [0, 500, 1500, 3000, 5000]) {
+    if (wait) await delay(wait, undefined, { ref: false })
+    try {
+      // Never follow a redirected cache directory or remove a directory tree.
+      if (!(await lstat(path.dirname(file))).isDirectory() || !(await lstat(file)).isFile()) return
+      await unlink(file)
+      return
+    } catch (error) {
+      if (!['EBUSY', 'EPERM', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) return
+    }
+  }
+}
+
+export const clearWindowsUpdate = (profile: string) => removeCachedInstaller(cachedInstaller(profile))
+
+export async function cleanWindowsUpdateCaches(profile: string, localAppData: string | undefined) {
+  // NSIS keeps a second copy for differential updates. EzShell downloads full
+  // signed installers and never uses that copy or electron-updater's pending files.
+  await Promise.all([
+    clearWindowsUpdate(profile),
+    localAppData && path.isAbsolute(localAppData)
+      ? removeCachedInstaller(path.join(localAppData, 'ezshell-updater', 'installer.exe'))
+      : undefined,
+  ])
+}
 
 async function fetchAsset(url: string, signal: AbortSignal, description: string) {
   const location = await readRedirect(url, signal)

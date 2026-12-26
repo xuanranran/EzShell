@@ -21,7 +21,7 @@ import { EditorWindows } from './editor-windows'
 import { resumeTermius, termiusResumeSchema } from './termius-api'
 import { appUpdateTarget, checkAppUpdate, createAppUpdateNotesReader, releasesPage } from './app-updates'
 import { prepareNativeFileDrag, startNativeFileDrag } from './native-file-drag'
-import { clearWindowsUpdate, downloadWindowsUpdate, launchWindowsUpdate } from './windows-updates'
+import { cleanWindowsUpdateCaches, clearWindowsUpdate, downloadWindowsUpdate, launchWindowsUpdate } from './windows-updates'
 import { GitHubSync, githubAppSlug, githubClientId } from './github-sync'
 import { githubPersonalToken } from './github-sync-api'
 import { syncPreferencesSchema } from './sync-snapshot'
@@ -280,7 +280,8 @@ async function start() {
   let installingUpdate: Promise<void> | undefined
   const readUpdateNotes = createAppUpdateNotesReader()
   const windowsUpdateProfile = updateTarget && process.platform === 'win32' ? app.getPath('userData') : undefined
-  const clearUpdate = windowsUpdateProfile ? clearWindowsUpdate(windowsUpdateProfile) : Promise.resolve()
+  // Finish startup cleanup before a new download can reuse the same filename.
+  const clearUpdate = windowsUpdateProfile ? cleanWindowsUpdateCaches(windowsUpdateProfile, process.env.LOCALAPPDATA) : Promise.resolve()
   handle('appUpdateVersion', empty, () => updateVersion)
   handle('checkAppUpdate', empty, () => {
     if (!updateTarget || !updateVersion) return null
